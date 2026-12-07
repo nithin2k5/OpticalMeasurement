@@ -10,6 +10,15 @@ Threading model
   (``_drain_ui_queue``). The live preview is pulled by the main loop
   (``_update_preview``).
 
+Garbage collection
+------------------
+Tk objects (PhotoImage, Variables, closed dialogs) must only be finalised on
+the Tk thread. If Python's cyclic GC happens to run on the camera or worker
+thread, Tcl aborts the process ("deleted by the wrong thread"). Automatic
+cyclic GC is therefore turned off while the dashboard runs and
+``gc.collect()`` is called from the Tk main loop instead (``_gc_tick``).
+Reference counting still frees non-cyclic garbage immediately.
+
 Stale-result protection
 -----------------------
 Each inspection carries a sequence number. Results that arrive after the
@@ -20,6 +29,7 @@ inspection starts, so an earlier result is never shown as the new one.
 
 from __future__ import annotations
 
+import gc
 import logging
 import queue
 import time
@@ -41,6 +51,9 @@ from vision.measurement_engine import InspectionResult, Status, ToleranceSpec
 from vision.visualization import M1_COLOR, M2_COLOR, render_inspection
 
 log = logging.getLogger(__name__)
+
+#: Interval of main-thread garbage collection (see module docstring).
+GC_INTERVAL_MS = 2000
 
 
 def _bgr_to_hex(bgr: tuple[int, int, int]) -> str:
@@ -79,6 +92,11 @@ class Dashboard:
         self._bind_keys()
         self._apply_specs()
         self._reset_results()
+
+        self._gc_was_enabled = gc.isenabled()
+        gc.collect()
+        gc.disable()
+        self.root.after(GC_INTERVAL_MS, self._gc_tick)
 
         self.camera.start()
         self.root.after(50, self._drain_ui_queue)
@@ -318,6 +336,12 @@ class Dashboard:
         interval = int(self.config.settings["ui"]["preview_interval_ms"])
         self.root.after(interval, self._update_preview)
 
+    def _gc_tick(self) -> None:
+        if self._closing:
+            return
+        gc.collect()
+        self.root.after(GC_INTERVAL_MS, self._gc_tick)
+
     def _drain_ui_queue(self) -> None:
         try:
             while True:
@@ -530,4 +554,7 @@ class Dashboard:
         self._executor.shutdown(wait=True, cancel_futures=True)   # finish pending DB writes
         self.camera.stop()
         self.root.destroy()
+        gc.collect()                                   # finalise Tk objects on this (the Tk) thread
+        if self._gc_was_enabled:
+            gc.enable()
         log.info("Shutdown complete - camera released")
