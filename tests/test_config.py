@@ -92,3 +92,38 @@ def test_accessors_return_copies(tmp_path):
     mgr = ConfigManager(tmp_path / "s.json", tmp_path / "m.json")
     mgr.measurement["measurements"]["M1"]["nominal_mm"] = 1.0
     assert mgr.measurement["measurements"]["M1"]["nominal_mm"] == 80.0
+
+
+def test_session_override_not_persisted(tmp_path):
+    mgr = ConfigManager(tmp_path / "s.json", tmp_path / "m.json")
+    base = mgr.settings
+    base["camera"]["source_type"] = "camera"
+    mgr.save_settings(base)
+
+    mgr.set_session_overrides({"camera": {"source_type": "image"}})
+    assert mgr.settings["camera"]["source_type"] == "image"          # effective for this session
+    edited = mgr.settings
+    edited["ui"]["preview_interval_ms"] = 100                         # operator edits something else
+    mgr.save_settings(edited)
+    on_disk = json.loads((tmp_path / "s.json").read_text())
+    assert on_disk["camera"]["source_type"] == "camera"               # override not written
+    assert on_disk["ui"]["preview_interval_ms"] == 100
+    assert mgr.settings["camera"]["source_type"] == "image"           # still overridden in session
+
+
+def test_explicit_change_replaces_session_override(tmp_path):
+    mgr = ConfigManager(tmp_path / "s.json", tmp_path / "m.json")
+    mgr.set_session_overrides({"camera": {"source_type": "image", "device_index": 3}})
+    edited = mgr.settings
+    edited["camera"]["device_index"] = 5                              # operator chose a value explicitly
+    mgr.save_settings(edited)
+    on_disk = json.loads((tmp_path / "s.json").read_text())
+    assert on_disk["camera"]["device_index"] == 5
+    assert mgr.settings["camera"]["device_index"] == 5
+    assert mgr.session_overrides == {"camera": {"source_type": "image"}}
+
+
+def test_invalid_session_override_rejected(tmp_path):
+    mgr = ConfigManager(tmp_path / "s.json", tmp_path / "m.json")
+    with pytest.raises(ConfigError):
+        mgr.set_session_overrides({"camera": {"source_type": "webcam"}})
