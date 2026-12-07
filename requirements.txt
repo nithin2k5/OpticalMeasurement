@@ -1,0 +1,7 @@
+# OptiLength 2D runtime dependencies (Python 3.11+)
+numpy>=1.26
+opencv-python>=4.8
+Pillow>=10.0
+
+# Test dependencies
+pytest>=7.4

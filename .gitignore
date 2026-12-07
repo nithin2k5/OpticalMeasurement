@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.coverage
+htmlcov/
+
+# Runtime data (generated on the workstation, never committed)
+storage/captures/*
+storage/reports/*
+storage/samples/*
+storage/logs/*
+storage/*.db
+!storage/captures/.gitkeep
+!storage/reports/.gitkeep
+!storage/samples/.gitkeep
+!storage/logs/.gitkeep
+
+# Machine-specific calibration (each station must be calibrated on site)
+config/calibration.json
+config/calibration_history/
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
