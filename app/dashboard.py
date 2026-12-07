@@ -530,6 +530,7 @@ class Dashboard:
         if not require_authorization(self.root, self.config):
             return
         CalibrationWindow(self.root, self.config, self.service.calibration, grab_frame=self._fresh_snapshot,
+                          test_mode=isinstance(self.camera.source, ImageFileSource),
                           on_saved=lambda cal: (self._invalidate(f"new calibration v{cal.version}"),
                                                 self.set_message(f"Calibration v{cal.version} activated")))
 

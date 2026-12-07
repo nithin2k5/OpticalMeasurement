@@ -28,6 +28,7 @@ from app.widgets import LabeledEntry, StatusChip
 from calibration.calibration_manager import CalibrationManager, evaluate_calibration
 from calibration.calibrator import (Calibration, CalibrationError, calibrate_checkerboard, calibrate_two_point,
                                     find_checkerboard)
+from core import paths
 from core.config_manager import ConfigManager
 
 log = logging.getLogger(__name__)
@@ -35,7 +36,8 @@ log = logging.getLogger(__name__)
 
 class CalibrationWindow(tk.Toplevel):
     def __init__(self, master, config: ConfigManager, manager: CalibrationManager, *,
-                 grab_frame: Callable[[], np.ndarray | None], on_saved: Callable[[Calibration], None]):
+                 grab_frame: Callable[[], np.ndarray | None], on_saved: Callable[[Calibration], None],
+                 test_mode: bool = False):
         super().__init__(master)
         self.title("OptiLength 2D – Camera Calibration")
         self.configure(bg=styles.BG)
@@ -74,6 +76,12 @@ class CalibrationWindow(tk.Toplevel):
         ttk.Button(bar, text="Load image file…", command=self._load_file).pack(side="left", padx=6)
         self.coord_label = ttk.Label(bar, text="", style="Muted.TLabel")
         self.coord_label.pack(side="right")
+        self.test_mode = test_mode
+        if test_mode:
+            ttk.Label(left, text="IMAGE TEST MODE: use 'Load image file…' and select the SYNTHETIC plate "
+                                 "storage/samples/calibration/checkerboard_9x6_10mm.png (9x6 corners, 10 mm). "
+                                 "A calibration made this way is only valid for the synthetic samples.",
+                      style="Muted.TLabel", foreground=styles.WARN, wraplength=800).pack(anchor="w", padx=8)
         self.canvas = ImageCanvas(left, placeholder="Grab a frame showing the calibration plate or gauge")
         self.canvas.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self.canvas.on_point = self._on_point
@@ -178,7 +186,9 @@ class CalibrationWindow(tk.Toplevel):
         self._set_image(self.grab_frame())
 
     def _load_file(self) -> None:
+        initial = paths.STORAGE_DIR / "samples" / "calibration"
         path = filedialog.askopenfilename(parent=self, title="Calibration image",
+                                          initialdir=str(initial) if initial.exists() else None,
                                           filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.tif *.tiff")])
         if path:
             image = cv2.imread(path, cv2.IMREAD_COLOR)
