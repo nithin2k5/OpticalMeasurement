@@ -27,8 +27,8 @@ class ProcessingParams:
     adaptive_block_size: int = 51
     adaptive_c: float = 5.0
     morph_kernel: int = 5
-    canny_low: float = 40.0
-    canny_high: float = 120.0
+    canny_low: float = 20.0
+    canny_high: float = 60.0
     cable_polarity: str = "dark"          # dark | light (cable relative to background)
     cable_min_area_px: float = 5000.0
     cable_min_aspect: float = 4.0
