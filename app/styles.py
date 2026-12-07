@@ -53,9 +53,9 @@ FONT_BOLD = (FAMILY, 10, "bold")
 FONT_TITLE = (FAMILY, 20, "bold")
 FONT_SUBTITLE = (FAMILY, 10)
 FONT_SECTION = (FAMILY, 11, "bold")
-FONT_VALUE = (MONO, 22, "bold")
+FONT_VALUE = (MONO, 20, "bold")
 FONT_VALUE_SMALL = (MONO, 11)
-FONT_RESULT = (FAMILY, 34, "bold")
+FONT_RESULT = (FAMILY, 30, "bold")
 
 
 def status_color(status: str) -> str:
@@ -97,8 +97,8 @@ def apply_theme(root: tk.Tk) -> ttk.Style:
                     focusthickness=1, relief="flat")
     style.map("TButton", background=[("disabled", PANEL), ("pressed", BORDER), ("active", BORDER)],
               foreground=[("disabled", GREY)])
-    style.configure("Accent.TButton", background=ACCENT, foreground="white", font=(FAMILY, 13, "bold"),
-                    padding=(16, 14), bordercolor=ACCENT)
+    style.configure("Accent.TButton", background=ACCENT, foreground="white", font=(FAMILY, 12, "bold"),
+                    padding=(10, 12), bordercolor=ACCENT)
     style.map("Accent.TButton", background=[("disabled", PANEL_ALT), ("pressed", ACCENT), ("active", ACCENT_HOVER)],
               foreground=[("disabled", GREY)])
     style.configure("Ok.TButton", background=OK, foreground="white", font=FONT_BOLD, bordercolor=OK)

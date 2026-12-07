@@ -53,7 +53,7 @@ class MeasurementPanel(tk.Frame):
     def __init__(self, master, key: str, title: str, accent: str):
         super().__init__(master, bg=styles.PANEL, highlightthickness=1, highlightbackground=styles.BORDER)
         header = tk.Frame(self, bg=styles.PANEL)
-        header.pack(fill="x", padx=12, pady=(10, 2))
+        header.pack(fill="x", padx=12, pady=(8, 2))
         tk.Frame(header, bg=accent, width=5, height=22).pack(side="left", padx=(0, 8))
         self._title = tk.Label(header, text=f"{key}  ·  {title}", bg=styles.PANEL, fg=styles.TEXT,
                                font=styles.FONT_SECTION)
@@ -64,25 +64,25 @@ class MeasurementPanel(tk.Frame):
         self._refs.pack(fill="x", padx=12)
 
         actual = tk.Frame(self, bg=styles.PANEL)
-        actual.pack(fill="x", padx=12, pady=(4, 2))
+        actual.pack(fill="x", padx=12, pady=(2, 0))
         tk.Label(actual, text="ACTUAL", bg=styles.PANEL, fg=styles.MUTED, font=styles.FONT_SMALL).pack(anchor="w")
         self._actual = tk.Label(actual, text="---.--- mm", bg=styles.PANEL, fg=styles.GREY, font=styles.FONT_VALUE,
                                 anchor="w")
         self._actual.pack(fill="x")
 
         grid = tk.Frame(self, bg=styles.PANEL)
-        grid.pack(fill="x", padx=12, pady=(2, 10))
+        grid.pack(fill="x", padx=12, pady=(0, 4))
         grid.columnconfigure(1, weight=1)
         self._values: dict[str, tk.Label] = {}
         for row, (name, label) in enumerate(self.ROWS):
             tk.Label(grid, text=label, bg=styles.PANEL, fg=styles.MUTED, font=styles.FONT_SMALL,
-                     anchor="w").grid(row=row, column=0, sticky="w", pady=1)
+                     anchor="w").grid(row=row, column=0, sticky="w", pady=0)
             value = tk.Label(grid, text="-", bg=styles.PANEL, fg=styles.TEXT, font=styles.FONT_VALUE_SMALL, anchor="e")
-            value.grid(row=row, column=1, sticky="e", pady=1)
+            value.grid(row=row, column=1, sticky="e", pady=0)
             self._values[name] = value
         self._error = tk.Label(self, text="", bg=styles.PANEL, fg=styles.WARN, font=styles.FONT_SMALL,
                                wraplength=320, justify="left", anchor="w")
-        self._error.pack(fill="x", padx=12, pady=(0, 8))
+        self._error.pack(fill="x", padx=12, pady=(0, 6))
 
     def set_spec(self, spec: ToleranceSpec, start_ref: str, end_ref: str) -> None:
         self._values["target"].configure(text=f"{spec.nominal_mm:.3f} mm")
@@ -124,15 +124,15 @@ class OverallResultPanel(tk.Frame):
     """Large overall OK / NG tile."""
 
     def __init__(self, master):
-        super().__init__(master, bg=styles.GREY, height=120)
+        super().__init__(master, bg=styles.GREY, height=104)
         self.pack_propagate(False)
         self._caption = tk.Label(self, text="OVERALL INSPECTION RESULT", bg=styles.GREY, fg="white",
                                  font=styles.FONT_SMALL)
-        self._caption.pack(pady=(10, 0))
+        self._caption.pack(pady=(6, 0))
         self._label = tk.Label(self, text="NOT MEASURED", bg=styles.GREY, fg="white", font=styles.FONT_RESULT)
         self._label.pack(expand=True)
         self._info = tk.Label(self, text="", bg=styles.GREY, fg="white", font=styles.FONT_SMALL)
-        self._info.pack(pady=(0, 8))
+        self._info.pack(pady=(0, 6))
 
     def set(self, status: str, info: str = "") -> None:
         color = styles.status_color(status)
