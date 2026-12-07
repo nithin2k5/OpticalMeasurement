@@ -185,14 +185,18 @@ class CableDetector:
         """Axis direction from configuration; position and width from the mask."""
         angle = math.radians(self.params.fixed_axis_angle_deg)
         ux, uy = normalise_direction(math.cos(angle), math.sin(angle))
-        ys, xs = np.nonzero(mask)
-        if xs.size < self.params.cable_min_area_px:
+        # Axis position from the largest connected component (other dark objects in
+        # the scene must not pull the axis off the cable).
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        largest = max(contours, key=cv2.contourArea, default=None)
+        if largest is None or cv2.contourArea(largest) < self.params.cable_min_area_px:
             return CableDetection(found=False, method="fixed", mask=mask,
                                   message="Cable mask too small in fixed-axis mode")
-        cx, cy = float(xs.mean()), float(ys.mean())
+        m = cv2.moments(largest)
+        cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
         h, w = pre.shape
         det = CableDetection(found=True, method="fixed", axis_point=(cx, cy), axis_dir=(ux, uy),
-                             mask=mask, confidence=1.0, extent=(-max(h, w), max(h, w)))
+                             mask=mask, confidence=1.0, extent=(-max(h, w), max(h, w)), contour=largest)
         det.width_px = self._estimate_width(mask, det)
         if det.width_px <= 1.0:
             return CableDetection(found=False, method="fixed", mask=mask,
