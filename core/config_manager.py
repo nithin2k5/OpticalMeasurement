@@ -321,6 +321,7 @@ class ConfigManager:
         self._lock = threading.RLock()
         self._settings: dict[str, Any] = {}
         self._measurement: dict[str, Any] = {}
+        self._session: dict[str, dict[str, Any]] = {}
         self.reload()
 
     # -- loading --------------------------------------------------------- #
@@ -342,9 +343,30 @@ class ConfigManager:
             raise ConfigError([f"{path.name}: {e}" for e in errors])
         return merged
 
+    # -- session overrides (command-line options; never written to disk) -- #
+    def set_session_overrides(self, overrides: dict[str, dict[str, Any]]) -> None:
+        """Override settings for this session only, e.g. ``{"camera": {"source_type": "image"}}``."""
+        merged = deep_merge(self._settings, overrides)
+        errors = validate_settings(merged)
+        if errors:
+            raise ConfigError(errors)
+        with self._lock:
+            self._session = copy.deepcopy(overrides)
+
+    @property
+    def session_overrides(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return copy.deepcopy(self._session)
+
     # -- accessors (return copies so callers cannot mutate shared state) -- #
     @property
     def settings(self) -> dict[str, Any]:
+        """Effective settings: persisted values with session overrides applied."""
+        with self._lock:
+            return deep_merge(self._settings, self._session)
+
+    @property
+    def persisted_settings(self) -> dict[str, Any]:
         with self._lock:
             return copy.deepcopy(self._settings)
 
@@ -355,12 +377,28 @@ class ConfigManager:
 
     # -- saving ---------------------------------------------------------- #
     def save_settings(self, settings: dict[str, Any]) -> None:
+        """Persist effective ``settings``.
+
+        Values that still equal a session override keep their persisted value,
+        so a ``--test-mode`` session never silently switches the station to test
+        mode for good. A value the operator changed explicitly is saved, and the
+        override for that key is dropped so the change takes effect.
+        """
         errors = validate_settings(settings)
         if errors:
             raise ConfigError(errors)
         with self._lock:
-            save_json_atomic(self.settings_file, settings)
-            self._settings = copy.deepcopy(settings)
+            to_save = copy.deepcopy(settings)
+            session = copy.deepcopy(self._session)
+            for section, values in self._session.items():
+                for key, value in values.items():
+                    if to_save.get(section, {}).get(key) == value:
+                        to_save[section][key] = copy.deepcopy(self._settings.get(section, {}).get(key))
+                    else:
+                        session[section].pop(key, None)
+            save_json_atomic(self.settings_file, to_save)
+            self._settings = to_save
+            self._session = {k: v for k, v in session.items() if v}
         log.info("Application settings saved to %s", self.settings_file)
 
     def save_measurement(self, cfg: dict[str, Any], image_size: tuple[int, int] | None = None) -> None:

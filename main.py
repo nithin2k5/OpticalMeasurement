@@ -41,21 +41,24 @@ def main(argv: list[str] | None = None) -> int:
         messagebox.showerror("OptiLength 2D – configuration error",
                              f"The configuration could not be loaded:\n\n{exc}")
         return 2
-    settings = config.settings
-    configure_logging(settings["storage"]["log_dir"])
+    configure_logging(config.settings["storage"]["log_dir"])
     log.info("OptiLength 2D starting (Python %s)", sys.version.split()[0])
 
     # Session overrides are applied in memory only; settings.json is not changed.
-    if args.test_mode or args.samples or args.camera is not None:
-        cam = settings["camera"]
-        if args.camera is not None:
-            cam["source_type"], cam["device_index"] = "camera", args.camera
-        else:
-            cam["source_type"] = "image"
-            if args.samples:
-                cam["sample_image_path"] = args.samples
-        config._settings = settings  # noqa: SLF001 - session-only override, intentionally not persisted
-        log.info("Session camera override: %s", cam)
+    overrides: dict = {}
+    if args.camera is not None:
+        overrides = {"source_type": "camera", "device_index": args.camera}
+    elif args.test_mode or args.samples:
+        overrides = {"source_type": "image"}
+        if args.samples:
+            overrides["sample_image_path"] = args.samples
+    if overrides:
+        try:
+            config.set_session_overrides({"camera": overrides})
+        except ConfigError as exc:
+            messagebox.showerror("OptiLength 2D – invalid option", str(exc))
+            return 2
+        log.info("Session camera override (not persisted): %s", overrides)
 
     # Imported here so configuration errors are reported before heavy imports.
     from app.dashboard import Dashboard
