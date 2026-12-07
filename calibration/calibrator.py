@@ -89,9 +89,11 @@ def calibrate_two_point(p1: Sequence[float], p2: Sequence[float], known_length_m
                         image_size: tuple[int, int], *, point_uncertainty_px: float = 0.5) -> Calibration:
     """Uniform scale from two image points spanning a known length.
 
-    ``rms_error_mm`` is an *estimate* of the scale uncertainty that comes from
-    point placement: ``point_uncertainty_px`` per point, propagated over the
-    reference length and scaled to one pixel. It is not a measured value.
+    ``rms_error_mm`` is an *estimate* (not a measurement) of the point
+    position error: ``point_uncertainty_px`` converted to mm. This makes it
+    comparable with the checkerboard reprojection RMS. The resulting relative
+    scale uncertainty, which grows the error in proportion to the measured
+    length, is stored in ``details['relative_scale_uncertainty']``.
     """
     if known_length_mm <= 0:
         raise CalibrationError("Known reference length must be positive")
@@ -104,11 +106,11 @@ def calibrate_two_point(p1: Sequence[float], p2: Sequence[float], known_length_m
         method="two_point",
         mm_per_px=mm_per_px,
         image_size=(int(image_size[0]), int(image_size[1])),
-        rms_error_mm=rel_unc * known_length_mm,
+        rms_error_mm=point_uncertainty_px * mm_per_px,
         perspective_corrected=False,
         details={"p1": [float(v) for v in p1], "p2": [float(v) for v in p2],
                  "known_length_mm": float(known_length_mm), "distance_px": dist_px,
-                 "rms_is_estimate": True},
+                 "relative_scale_uncertainty": rel_unc, "rms_is_estimate": True},
     )
 
 
