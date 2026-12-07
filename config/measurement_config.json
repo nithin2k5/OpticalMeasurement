@@ -54,6 +54,7 @@
     "min_edge_strength": 8.0,
     "min_uniqueness": 0.25,
     "min_confidence": 0.5,
-    "blob_min_area_px": 200
+    "blob_min_area_px": 200,
+    "blob_min_contrast": 30
   }
 }

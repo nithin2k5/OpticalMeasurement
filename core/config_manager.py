@@ -125,6 +125,7 @@ DEFAULT_MEASUREMENT_CONFIG: dict[str, Any] = {
         "min_uniqueness": 0.25,
         "min_confidence": 0.5,
         "blob_min_area_px": 200,
+        "blob_min_contrast": 30,
     },
 }
 
@@ -264,6 +265,7 @@ def validate_measurement_config(cfg: dict[str, Any],
     _check_number(errors, "Minimum uniqueness", p.get("min_uniqueness"), min_value=0.0, max_value=1.0)
     _check_number(errors, "Minimum confidence", p.get("min_confidence"), min_value=0.0, max_value=1.0)
     _check_number(errors, "Blob minimum area", p.get("blob_min_area_px"), min_value=1)
+    _check_number(errors, "Blob minimum contrast", p.get("blob_min_contrast"), min_value=0, max_value=255)
     return errors
 
 

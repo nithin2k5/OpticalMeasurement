@@ -224,10 +224,41 @@ class ReferenceDetector:
                      roi: tuple[int, int, int, int]) -> ReferenceDetection:
         x, y, w, h = roi
         patch = pre.blurred[y:y + h, x:x + w]
-        # Markers are assumed to contrast against the cable: bright on a dark cable
-        # and vice versa.
-        binary = threshold(patch, self.params, foreground_dark=self.params.cable_polarity == "light")
+
+        # Only the cable band is searched, so the background beside the cable can
+        # never be mistaken for a marker.
+        ys, xs = np.mgrid[y:y + h, x:x + w]
+        nx, ny = cable.normal
+        n = (xs - cable.axis_point[0]) * nx + (ys - cable.axis_point[1]) * ny
+        band = (np.abs(n) <= 0.5 * self.params.band_fraction * cable.width_px).astype(np.uint8) * 255
+        if cv2.countNonZero(band) < 10:
+            return ReferenceDetection(ref.key, False, method="blob",
+                                      message="Cable axis does not pass through the ROI")
+        # Thresholds are computed from band pixels only (Otsu over the band
+        # histogram). Markers are assumed to contrast against the cable: bright on
+        # a dark cable and vice versa.
+        band_pixels = patch[band > 0].reshape(-1, 1)
+        fg_dark = self.params.cable_polarity == "light"
+        if self.params.threshold_mode == "otsu":
+            level, _ = cv2.threshold(band_pixels, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+            _, binary = cv2.threshold(patch, level, 255, cv2.THRESH_BINARY_INV if fg_dark else cv2.THRESH_BINARY)
+        else:
+            binary = threshold(patch, self.params, foreground_dark=fg_dark)
+        binary = cv2.bitwise_and(binary, band)
         binary = morphology_clean(binary, self.params.morph_kernel)
+
+        # A real marker contrasts with the rest of the band and does not fill it.
+        fg = (binary > 0) & (band > 0)
+        bg = (binary == 0) & (band > 0)
+        fill = np.count_nonzero(fg) / max(np.count_nonzero(band), 1)
+        if fill > 0.9 or not bg.any():
+            return ReferenceDetection(ref.key, False, method="blob",
+                                      message="No distinct marker: the whole cable band is uniform")
+        contrast = abs(float(patch[fg].mean()) - float(patch[bg].mean())) if fg.any() else 0.0
+        if contrast < self.params.blob_min_contrast:
+            return ReferenceDetection(ref.key, False, method="blob", strength=contrast,
+                                      message=f"Marker contrast {contrast:.0f} below "
+                                              f"{self.params.blob_min_contrast:g} grey levels")
         contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         contours = [c for c in contours if cv2.contourArea(c) >= self.params.blob_min_area_px]
         if not contours:

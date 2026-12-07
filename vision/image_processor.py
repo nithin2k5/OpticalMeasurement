@@ -39,6 +39,7 @@ class ProcessingParams:
     min_uniqueness: float = 0.25
     min_confidence: float = 0.5
     blob_min_area_px: float = 200.0
+    blob_min_contrast: float = 30.0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ProcessingParams":
