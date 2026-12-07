@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 
 # Palette ---------------------------------------------------------------------
@@ -65,7 +66,14 @@ def status_color(status: str) -> str:
 def apply_theme(root: tk.Tk) -> ttk.Style:
     """Configure ttk styles for the whole application."""
     root.configure(bg=BG)
-    root.option_add("*Font", FONT_BASE)
+    # Configure the named default fonts rather than option_add("*Font"): the
+    # option database would set an explicit -font on every ttk widget and
+    # override the per-style fonts (titles, sections) below.
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+        try:
+            tkfont.nametofont(name, root).configure(family=FAMILY, size=FONT_BASE[1])
+        except tk.TclError:
+            pass
     root.option_add("*TCombobox*Listbox.background", PANEL_ALT)
     root.option_add("*TCombobox*Listbox.foreground", TEXT)
     root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
@@ -134,7 +142,9 @@ def apply_theme(root: tk.Tk) -> ttk.Style:
     style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", "white")])
     style.configure("Treeview.Heading", background=PANEL_ALT, foreground=TEXT, font=FONT_BOLD, relief="flat")
     style.map("Treeview.Heading", background=[("active", BORDER)])
-    style.configure("Vertical.TScrollbar", background=PANEL_ALT, troughcolor=PANEL, arrowcolor=TEXT)
-    style.configure("Horizontal.TScrollbar", background=PANEL_ALT, troughcolor=PANEL, arrowcolor=TEXT)
+    for orient in ("Vertical", "Horizontal"):
+        style.configure(f"{orient}.TScrollbar", background=PANEL_ALT, troughcolor=PANEL, arrowcolor=TEXT,
+                        bordercolor=BORDER, lightcolor=PANEL_ALT, darkcolor=PANEL_ALT, gripcount=0)
+        style.map(f"{orient}.TScrollbar", background=[("active", BORDER)])
     style.configure("TSeparator", background=BORDER)
     return style
