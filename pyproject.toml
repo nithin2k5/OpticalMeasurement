@@ -1,0 +1,14 @@
+[project]
+name = "optilength2d"
+version = "1.0.0"
+description = "OptiLength 2D - dual-zone optical cable length measurement and inspection"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "opencv-python>=4.8", "Pillow>=10.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["ignore::DeprecationWarning:PIL.*"]
