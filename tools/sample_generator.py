@@ -122,7 +122,7 @@ def render_cable(scene: CableScene, supersample: int = 4) -> tuple[np.ndarray, d
         img = np.clip(img.astype(np.float32) + rng.normal(0, scene.noise_sigma, img.shape), 0, 255)
         img = img.astype(np.uint8)
     bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    cv2.putText(bgr, SYNTHETIC_LABEL, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 200), 2, cv2.LINE_AA)
+    cv2.putText(bgr, SYNTHETIC_LABEL, (20, 130), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 200), 2, cv2.LINE_AA)
 
     def to_img(x: float) -> list[float]:
         a = math.radians(scene.angle_deg)
@@ -155,7 +155,7 @@ def render_checkerboard(width: int = 1920, height: int = 1080, cols: int = 9, ro
         rng = np.random.default_rng(seed)
         img = np.clip(img.astype(np.float32) + rng.normal(0, noise_sigma, img.shape), 0, 255).astype(np.uint8)
     bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    cv2.putText(bgr, SYNTHETIC_LABEL, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 200), 2, cv2.LINE_AA)
+    cv2.putText(bgr, SYNTHETIC_LABEL, (20, 130), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 200), 2, cv2.LINE_AA)
     return bgr
 
 

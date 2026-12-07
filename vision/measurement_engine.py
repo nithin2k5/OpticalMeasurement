@@ -228,6 +228,7 @@ class MeasurementEngine:
             measurements[key] = compute_measurement(key, self.specs[key], refs[start_key], refs[end_key], cal)
         errors = [m.error for m in measurements.values() if m.error]
         errors += self._sanity_checks(refs, measurements)
+        errors = list(dict.fromkeys(errors))   # shared R2 failures would otherwise repeat
 
         result = InspectionResult(
             inspection_uuid=uuid.uuid4().hex, timestamp=datetime.now(), measurements=measurements,
