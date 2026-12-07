@@ -1,0 +1,44 @@
+{
+  "camera": {
+    "source_type": "image",
+    "device_index": 0,
+    "backend": "auto",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "exposure": null,
+    "autofocus": false,
+    "sample_image_path": "storage/samples",
+    "reconnect_interval_s": 2.0,
+    "max_read_failures": 10
+  },
+  "storage": {
+    "captures_dir": "storage/captures",
+    "reports_dir": "storage/reports",
+    "database": "storage/inspections.db",
+    "log_dir": "storage/logs",
+    "save_inspection_images": true
+  },
+  "calibration": {
+    "file": "config/calibration.json",
+    "history_dir": "config/calibration_history",
+    "max_age_days": 30,
+    "max_rms_error_mm": 0.10,
+    "min_mm_per_px": 0.001,
+    "max_mm_per_px": 5.0,
+    "checkerboard_cols": 9,
+    "checkerboard_rows": 6,
+    "checkerboard_square_mm": 10.0
+  },
+  "inspection": {
+    "require_operator_accept": true,
+    "fresh_frame_timeout_s": 3.0
+  },
+  "ui": {
+    "preview_interval_ms": 66
+  },
+  "security": {
+    "config_pin_salt": "",
+    "config_pin_hash": ""
+  }
+}
