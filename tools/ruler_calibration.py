@@ -39,6 +39,7 @@ class TickFit:
     positions: np.ndarray       # pixel x of each inlier tick
     residual_std_px: float
     uniform_max_dev_px: float   # worst deviation of the ticks from a straight-line fit
+    anchored: bool = False      # numbered from the 5 mm ticks
 
     def x_at(self, index: float) -> float:
         return float(np.polyval(self.coeffs, index))
@@ -91,23 +92,97 @@ def find_ticks(gray: np.ndarray, band: tuple[int, int], x_range: tuple[int, int]
     return np.asarray(xs)
 
 
-def fit_ticks(xs: np.ndarray, pitch_guess_px: float | None = None) -> TickFit:
-    """Number the ticks (bridging missed ones) and fit index -> x with a quadratic."""
+def _number_sequence(xs: np.ndarray, step_px: float) -> tuple[list[int], list[float]]:
+    """Number sorted positions in units of ``step_px``, bridging missed marks.
+
+    Each index is predicted from a straight line through the last marks: a
+    single gap is too noisy a pitch estimate to count the marks hidden by
+    glare or labels, a fit over several marks is not.
+    """
+    idx, pos = [0], [float(xs[0])]
+    for x in xs[1:]:
+        if len(idx) >= 4:
+            k = min(len(idx), 20)
+            slope, icpt = np.polyfit(pos[-k:], idx[-k:], 1)
+            est = slope * x + icpt
+        else:
+            est = idx[-1] + (x - pos[-1]) / step_px
+        n = round(est)
+        if n <= idx[-1]:
+            continue                                       # spurious, too close
+        idx.append(n)
+        pos.append(float(x))
+    return idx, pos
+
+
+def tick_lengths(gray: np.ndarray, xs: np.ndarray, band: tuple[int, int],
+                 pitch_px: float, min_contrast: float = 15.0) -> np.ndarray:
+    """Length in px of the dark vertical line through each tick at the band centre."""
+    h = gray.shape[0]
+    yc = (band[0] + band[1]) // 2
+    reach = max(40, 3 * (band[1] - band[0]))
+    y0, y1 = max(0, yc - reach), min(h, yc + reach)
+    off = max(2, int(round(0.6 * pitch_px)))
+    g = gray.astype(np.float64)
+    out = []
+    for x in xs:
+        xi = int(round(x))
+        if xi - off < 0 or xi + off >= g.shape[1]:
+            out.append(0)
+            continue
+        line = g[y0:y1, xi - 1:xi + 2].min(axis=1)
+        bg = np.maximum(g[y0:y1, xi - off], g[y0:y1, xi + off])
+        dark = (bg - line) >= min_contrast
+        c = yc - y0
+        up = 0
+        while c - up - 1 >= 0 and dark[c - up - 1]:
+            up += 1
+        down = 0
+        while c + down < len(dark) and dark[c + down]:
+            down += 1
+        out.append(up + down)
+    return np.asarray(out)
+
+
+def fit_ticks(xs: np.ndarray, lengths: np.ndarray | None = None,
+              pitch_guess_px: float | None = None) -> TickFit:
+    """Number the ticks and fit index (mm) -> x with a quadratic.
+
+    When tick ``lengths`` are given and the longer 5 mm ticks can be told
+    apart, these are numbered first (in 5 mm steps, far more robust across
+    gaps) and every 1 mm tick takes its number from a fit through them.
+    Otherwise the 1 mm ticks are counted directly.
+    """
     if len(xs) < 10:
         raise CalibrationError(f"Only {len(xs)} ticks found - check the band and x-range")
     pitch = pitch_guess_px or float(np.median(np.diff(xs)))
-    idx, pos = [0], [float(xs[0])]
-    for x in xs[1:]:
-        gap = x - pos[-1]
-        n = round(gap / pitch)
-        if n < 1:
-            continue                                       # spurious, too close
-        if n == 1:
-            pitch = 0.8 * pitch + 0.2 * gap                # follow a slowly changing pitch
-        idx.append(idx[-1] + n)
-        pos.append(float(x))
-    i = np.asarray(idx, dtype=np.float64)
-    x = np.asarray(pos)
+
+    anchored = False
+    if lengths is not None:
+        short = float(np.median(lengths[lengths > 0])) if np.any(lengths > 0) else 0.0
+        long_mask = lengths >= 1.5 * short if short > 0 else np.zeros(len(xs), bool)
+        if short > 0 and long_mask.sum() >= 4:
+            a_idx, a_pos = _number_sequence(xs[long_mask], 5 * pitch)
+            a_mm = 5.0 * np.asarray(a_idx)
+            inv = np.polyfit(np.asarray(a_pos), a_mm, 2 if len(a_mm) >= 6 else 1)
+            est = np.polyval(inv, xs)
+            n = np.round(est)
+            ok = np.abs(est - n) < 0.3
+            # one tick per mm: keep the one closest to a whole millimetre
+            best: dict[int, tuple[float, float]] = {}
+            for e, k, x in zip(est[ok], n[ok].astype(int), xs[ok]):
+                if k not in best or abs(e - k) < abs(best[k][0] - k):
+                    best[k] = (float(e), float(x))
+            keys = sorted(best)
+            i = np.asarray(keys, dtype=np.float64)
+            x = np.asarray([best[k][1] for k in keys])
+            anchored = len(i) >= 10
+    if not anchored:
+        idx, pos = _number_sequence(xs, pitch)
+        i = np.asarray(idx, dtype=np.float64)
+        x = np.asarray(pos)
+    i = i - i[0]                                       # index 0 = first numbered tick
+
     coeffs = np.polyfit(i, x, 2)
     res = x - np.polyval(coeffs, i)
     inl = np.abs(res) < 3 * max(res.std(), 1e-6)
@@ -115,13 +190,14 @@ def fit_ticks(xs: np.ndarray, pitch_guess_px: float | None = None) -> TickFit:
     res = x[inl] - np.polyval(coeffs, i[inl])
     lin = np.polyfit(i[inl], x[inl], 1)
     dev = float(np.abs(x[inl] - np.polyval(lin, i[inl])).max())
-    return TickFit(coeffs, i[inl], x[inl], float(res.std()), dev)
+    return TickFit(coeffs, i[inl], x[inl], float(res.std()), dev, anchored)
 
 
 def calibrate_from_ruler(gray: np.ndarray, band: tuple[int, int], x_range: tuple[int, int],
                          ticks: tuple[int, int], source: str = "") -> tuple[Calibration, TickFit]:
     xs = find_ticks(gray, band, x_range)
-    fit = fit_ticks(xs)
+    pitch = float(np.median(np.diff(xs))) if len(xs) > 1 else 0.0
+    fit = fit_ticks(xs, tick_lengths(gray, xs, band, pitch) if len(xs) > 1 else None)
     i1, i2 = ticks
     last = int(fit.indices[-1])
     if not (0 <= i1 < i2 <= last):
@@ -133,7 +209,8 @@ def calibrate_from_ruler(gray: np.ndarray, band: tuple[int, int], x_range: tuple
                               point_uncertainty_px=max(fit.position_std_error_px, 0.1))
     cal.details.update(
         source_image=source,
-        method_note=f"ruler mm ticks, quadratic fit of {len(fit.indices)} ticks",
+        method_note=(f"ruler mm ticks, quadratic fit of {len(fit.indices)} ticks, numbered "
+                     + ("from the 5 mm ticks" if fit.anchored else "by counting")),
         tick_fit_resid_px=fit.residual_std_px,
         local_px_per_mm_first=fit.px_per_mm_at(0),
         local_px_per_mm_last=fit.px_per_mm_at(last),
@@ -166,7 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     last = int(fit.indices[-1])
-    print(f"Ticks fitted: {len(fit.indices)} over {last} mm, residual {fit.residual_std_px:.3f} px")
+    print(f"Ticks fitted: {len(fit.indices)} over {last} mm, residual {fit.residual_std_px:.3f} px, "
+          f"numbered {'from the 5 mm ticks' if fit.anchored else 'by counting (5 mm ticks not found)'}")
     print(f"Local scale: {fit.px_per_mm_at(0):.3f} px/mm (first) -> {fit.px_per_mm_at(last):.3f} px/mm (last)")
     print(f"Max deviation from a uniform scale: {fit.uniform_max_dev_px:.2f} px "
           f"({fit.uniform_max_dev_px * cal.mm_per_px:.2f} mm)")
