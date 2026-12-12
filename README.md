@@ -126,6 +126,16 @@ Production measurements are **blocked** until a valid calibration exists.
   error is checked against a limit.
 * **Known reference length.** Click both ends of a certified gauge. This gives
   a uniform scale only.
+* **Millimetre ruler image (command line).** `tools/ruler_calibration.py`
+  finds the 1 mm ticks in a band across the ruler and saves a two-point
+  calibration from two fitted ticks. Like the known-length method, this gives
+  a uniform scale only. It also reports how far the image deviates from a
+  uniform scale:
+
+  ```bash
+  python -m tools.ruler_calibration storage/samples/master/master_scale.jpg \
+      --band 392 406 --x-range 250 1560 --ticks 10 280 --dry-run
+  ```
 
 Every saved calibration gets a new **version number** and is archived in
 `config/calibration_history/`. Each inspection record stores the calibration
