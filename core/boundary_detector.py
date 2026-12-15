@@ -150,10 +150,25 @@ def refine_end_face(prof: "AxialProfiles", coarse: float, r_small: float, r_big:
     span = r_big - r_small
     r_in, r_out = r_small + 0.25 * span, r_big - 0.15 * span
     t = np.arange(strip.shape[0]) - prof.half_height
-    rows = (np.abs(t) >= r_in) & (np.abs(t) <= r_out)
-    if rows.sum() < 2:
+    band = (np.abs(t) >= r_in) & (np.abs(t) <= r_out)
+    if band.sum() < 2:
         return float(coarse), 0.0
-    sig = gx[rows].mean(axis=0)
+    both = _face_peak(gx[band].mean(axis=0), coarse, window)
+    # A face cut at a slant meets the upper and lower silhouette at different
+    # positions: locate it in each half and take the middle, so the result
+    # does not jump between the two ends of the slant.
+    upper = band & (t < 0)
+    lower = band & (t > 0)
+    if upper.any() and lower.any():
+        w_half = max(window, int(round(0.5 * r_big)))  # a slant can reach about one radius
+        a = _face_peak(gx[upper].mean(axis=0), coarse, w_half)
+        b = _face_peak(gx[lower].mean(axis=0), coarse, w_half)
+        if a[1] >= 1.5 and b[1] >= 1.5 and abs(a[0] - b[0]) <= max(2.0 * window, r_big):
+            return 0.5 * (a[0] + b[0]), min(a[1], b[1])
+    return both
+
+
+def _face_peak(sig: np.ndarray, coarse: float, window: int) -> tuple[float, float]:
     n = len(sig)
     lo = max(1, int(np.floor(coarse - window)))
     hi = min(n - 2, int(np.ceil(coarse + window)))

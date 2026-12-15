@@ -17,7 +17,8 @@ import numpy as np
 
 from core.boundary_detector import compute_profiles
 from core.calibration import CalibrationData, CalibrationError
-from core.cap_detector import detect_cap
+from core.cap_detector import cap_from_match, detect_cap
+from core.cap_reference import CapReference, find_cap
 from core.component_detector import Axis, ComponentDetector, DetectionError
 from core.config import AppSettings, ToleranceSettings
 from core.foam_detector import analyse_foam
@@ -121,7 +122,17 @@ class MeasurementEngine:
 
     def _detect(self, prep, roi, res: InspectionResult) -> None:
         cfg = self.cfg
-        ax = self.detector.find_axis(prep.enhanced, roi)
+        match = None
+        ref = CapReference.from_settings(cfg)
+        if ref is not None:
+            match = find_cap(prep.gray, roi, ref, cfg)
+            res.details.update(cap_match_score=match.score, cap_match_corners=match.corners)
+            if match.score < cfg.cap_match_min:
+                raise DetectionError(
+                    f"Cap not found: the best match to the taught cap is {match.score:.0%} "
+                    f"(minimum {cfg.cap_match_min:.0%}). Check that the cap is inside the ROI and visible; "
+                    "teach the cap again if the part type, camera or lighting changed.")
+        ax = self.detector.find_axis(prep.enhanced, roi, None if match is None else (match.tip, match.tail))
         axis = ax.axis
         res.axis = axis
         res.details.update(tilt_deg=ax.tilt_deg, axis_support=ax.support)
@@ -144,7 +155,15 @@ class MeasurementEngine:
         cap = cand = None
         last_err: DetectionError | None = None
         expected = self._expected_cap_px()
-        for c in foam.candidates:
+        if match is not None:
+            s_tip, s_tail = axis.project(match.tip)[0], axis.project(match.tail)[0]
+            # The measured foam is the first one after the cap.
+            after = [c for c in foam.candidates if c.start >= s_tail - 2 * w_base]
+            if not after:
+                raise DetectionError("No foam found after the cap inside the region of interest.")
+            cand = min(after, key=lambda c: c.start)
+            cap = cap_from_match(prof, s_tip, s_tail, cand.start, w_base, cfg, expected)
+        for c in ([] if match is not None else foam.candidates):
             try:
                 cap = detect_cap(prof, c.start, w_base, cfg, expected)
                 cand = c
@@ -191,6 +210,8 @@ class MeasurementEngine:
             # through a low-contrast stretch, so P1 cannot be confirmed.
             conf *= 1.0 - 0.5 * cap.tip_unseen
             res.warnings.append("Nothing is visible just outside the cap tip; verify P1.")
+        if match is not None:
+            conf *= float(np.clip(match.score / 0.8, 0, 1))
         res.confidence = float(np.clip(conf, 0, 1))
         res.details.update(edge_contrast=edge, visible_fraction=visible)
         if not errors and res.confidence < cfg.min_confidence:

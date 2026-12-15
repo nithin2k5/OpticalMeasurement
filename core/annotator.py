@@ -50,6 +50,11 @@ def annotate(result: InspectionResult, show_roi: bool = True) -> np.ndarray:
         x0, y0, x1, y1 = result.roi_px
         cv2.rectangle(img, (x0, y0), (x1 - 1, y1 - 1), CYAN, max(1, thick // 2))
 
+    corners = result.details.get("cap_match_corners")
+    if corners is not None:
+        cv2.polylines(img, [np.round(np.asarray(corners)).astype(np.int32)], True, CYAN, max(1, thick // 2),
+                      cv2.LINE_AA)
+
     if result.points:
         axis = result.axis
         n = axis.n if axis is not None else np.array([0.0, 1.0])

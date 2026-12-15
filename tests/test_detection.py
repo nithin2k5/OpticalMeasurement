@@ -137,7 +137,7 @@ def test_machine_photo_bent_cable_with_eyelet(roi):
     assert res.accepted, res.errors
     x = {k: v[0] for k, v in res.points.items()}
     assert x["P1"] == pytest.approx(121, abs=4)
-    assert x["P2"] == pytest.approx(380, abs=4)
+    assert x["P2"] == pytest.approx(377, abs=3)  # middle of the slanted foam face
     assert x["P3"] == pytest.approx(749.5, abs=4)
     assert res.axis.bend is not None
 
@@ -149,7 +149,7 @@ def test_machine_photo_full_frame_is_never_accepted_wrong():
     if res.accepted:
         x = {k: v[0] for k, v in res.points.items()}
         assert x["P1"] == pytest.approx(121, abs=4)
-        assert x["P2"] == pytest.approx(380, abs=4)
+        assert x["P2"] == pytest.approx(377, abs=3)  # middle of the slanted foam face
         assert x["P3"] == pytest.approx(749.5, abs=4)
 
 

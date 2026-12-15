@@ -1,0 +1,173 @@
+"""Find the cap by its taught appearance ("Teach cap").
+
+The operator cuts the cap out of one image once, tightly, starting exactly at
+its tip. Each inspection searches the region of interest for the best match
+to that reference, over small rotations (within the allowed tilt) and size
+changes, with normalised correlation, which is insensitive to overall
+brightness and contrast changes. A coarse search on a reduced image is
+followed by a fine one around the best candidate at full resolution.
+
+The match gives the cap's tip and tail ends; the boundary detector then
+places P1 precisely on the tip's end face. A match below ``cap_match_min``
+is reported as "cap not found", never guessed.
+"""
+from __future__ import annotations
+
+import base64
+import math
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from core.component_detector import DetectionError
+from core.config import DetectionSettings
+
+
+@dataclass
+class CapReference:
+    image: np.ndarray  # greyscale uint8, as cut from the teaching image
+    taught_width: int  # width of that image in px
+
+    @classmethod
+    def from_settings(cls, cfg: DetectionSettings) -> "CapReference | None":
+        if not cfg.cap_reference:
+            return None
+        try:
+            buf = np.frombuffer(base64.b64decode(cfg.cap_reference), np.uint8)
+            img = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+        except (ValueError, TypeError):
+            img = None
+        if img is None or img.size == 0:
+            raise DetectionError("The taught cap reference is unreadable: teach the cap again "
+                                 "(Calibration > Cap).")
+        return cls(img, int(cfg.cap_reference_width))
+
+
+def encode_reference(gray_crop: np.ndarray) -> str:
+    ok, png = cv2.imencode(".png", gray_crop)
+    if not ok:
+        raise ValueError("Could not encode the cap reference.")
+    return base64.b64encode(png.tobytes()).decode("ascii")
+
+
+def cut_reference(image: np.ndarray, rect) -> np.ndarray:
+    """Greyscale crop of ``rect`` (x0, y0, x1, y1, image px)."""
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    x0, x1 = sorted((int(round(rect[0])), int(round(rect[2]))))
+    y0, y1 = sorted((int(round(rect[1])), int(round(rect[3]))))
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if x1 - x0 < 8 or y1 - y0 < 4:
+        raise ValueError("The cap box is too small: draw it around the whole cap.")
+    return gray[y0:y1, x0:x1].copy()
+
+
+# A plain cylinder correlates almost as well with a slightly shorter copy of
+# itself, which would move the estimated tip; with a fixed camera the cap's
+# size hardly changes, so departures from the taught size must earn their keep.
+SIZE_PENALTY = 0.5
+
+
+@dataclass
+class CapMatch:
+    score: float  # normalised correlation of the best match, 0..1
+    tip: np.ndarray  # image point at the cap's outer end (P1 side)
+    tail: np.ndarray  # image point at the cap's inner end (towards the foam)
+    angle_deg: float  # rotation relative to the taught reference
+    scale: float  # size relative to the taught reference
+    corners: np.ndarray  # 4x2 outline of the matched cap, for display
+
+
+def _rotate(img: np.ndarray, angle: float, centre) -> tuple[np.ndarray, np.ndarray]:
+    M = cv2.getRotationMatrix2D((float(centre[0]), float(centre[1])), angle, 1.0)
+    out = cv2.warpAffine(img, M, (img.shape[1], img.shape[0]), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)
+    return out, cv2.invertAffineTransform(M)
+
+
+def _best(img: np.ndarray, tmpl: np.ndarray) -> tuple[float, tuple[int, int]]:
+    if tmpl.shape[0] >= img.shape[0] or tmpl.shape[1] >= img.shape[1] or min(tmpl.shape) < 3:
+        return -1.0, (0, 0)
+    res = cv2.matchTemplate(img, tmpl, cv2.TM_CCOEFF_NORMED)
+    _, mx, _, loc = cv2.minMaxLoc(res)
+    return float(mx), loc
+
+
+def _resize(t: np.ndarray, f: float) -> np.ndarray:
+    w, h = max(3, int(round(t.shape[1] * f))), max(3, int(round(t.shape[0] * f)))
+    return cv2.resize(t, (w, h), interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_LINEAR)
+
+
+def find_cap(gray: np.ndarray, roi_px, ref: CapReference, cfg: DetectionSettings) -> CapMatch:
+    x0, y0, x1, y1 = roi_px
+    crop = np.ascontiguousarray(gray[y0:y1, x0:x1])
+    if crop.dtype != np.uint8:
+        crop = np.clip(crop, 0, 255).astype(np.uint8)
+    # The reference was cut at the teaching resolution; bring it to this one.
+    base = gray.shape[1] / ref.taught_width if ref.taught_width > 0 else 1.0
+    tmpl0 = _resize(ref.image, base) if abs(base - 1) > 1e-3 else ref.image
+    th, tw = tmpl0.shape
+    if th >= crop.shape[0] or tw >= crop.shape[1]:
+        raise DetectionError("The region of interest is smaller than the taught cap.")
+
+    rng = float(np.clip(cfg.cap_scale_range, 0.0, 0.5))
+    tilt = float(cfg.max_tilt_deg)
+    centre = np.array([crop.shape[1] / 2.0, crop.shape[0] / 2.0])
+
+    # --- coarse: reduced image, 2 deg / ~5 % steps
+    f = float(np.clip(12.0 / min(th, tw), 0.2, 1.0))
+    small = cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else crop
+    c_small = centre * f
+    scales = np.arange(1 - rng, 1 + rng + 1e-9, 0.05) if rng > 0 else np.array([1.0])
+    angles = np.arange(-tilt, tilt + 1e-9, 2.0)
+    best = (-9.0, 0.0, 1.0, (0, 0), -2.0)
+    for a in angles:
+        rot, _ = _rotate(small, a, c_small)
+        for sc in scales:
+            score, loc = _best(rot, _resize(tmpl0, f * sc))
+            if score - SIZE_PENALTY * abs(sc - 1) > best[0]:
+                best = (score - SIZE_PENALTY * abs(sc - 1), a, sc, loc, score)
+    _, a, sc, loc, score = best
+    if score < 0:
+        raise DetectionError("Cap not found in the region of interest.")
+    # matched centre back in (unrotated) full-resolution crop coordinates
+    t_s = _resize(tmpl0, f * sc)
+    _, inv = _rotate(small, a, c_small)
+    cs = inv @ np.array([loc[0] + t_s.shape[1] / 2.0, loc[1] + t_s.shape[0] / 2.0, 1.0])
+    cen = cs / f
+
+    # --- fine: full resolution, local window, 0.5 deg / 2.5 % steps
+    half = int(max(th, tw) * (1 + rng) * 0.75) + 8
+    wx0, wy0 = int(max(0, cen[0] - half - tw)), int(max(0, cen[1] - half - th))
+    wx1, wy1 = int(min(crop.shape[1], cen[0] + half + tw)), int(min(crop.shape[0], cen[1] + half + th))
+    win = crop[wy0:wy1, wx0:wx1]
+    wc = np.array([cen[0] - wx0, cen[1] - wy0])
+    best = (-9.0, a, sc, None, None, -2.0)
+    for a2 in np.arange(a - 1.5, a + 1.5 + 1e-9, 0.5):
+        if abs(a2) > tilt + 1.0:
+            continue
+        rot, inv = _rotate(win, a2, wc)
+        for sc2 in np.arange(sc - 0.05, sc + 0.05 + 1e-9, 0.025):
+            if sc2 <= 0:
+                continue
+            t2 = _resize(tmpl0, sc2)
+            s2, l2 = _best(rot, t2)
+            if s2 - SIZE_PENALTY * abs(sc2 - 1) > best[0]:
+                best = (s2 - SIZE_PENALTY * abs(sc2 - 1), a2, sc2, (l2, t2.shape), inv, s2)
+    _, a, sc, (l2, (h2, w2)), inv, score = best
+
+    # Tip and tail in the rotated window frame, then back to the image.
+    ang = math.radians(cfg.expected_angle_deg)
+    u = np.array([math.cos(ang), math.sin(ang)])
+    mid = np.array([l2[0] + w2 / 2.0, l2[1] + h2 / 2.0])
+    L = abs(w2 * u[0]) + abs(h2 * u[1])
+    off = np.array([x0 + wx0, y0 + wy0], float)
+
+    def back(pt):
+        return inv @ np.array([pt[0], pt[1], 1.0]) + off
+
+    tip, tail = back(mid - 0.5 * L * u), back(mid + 0.5 * L * u)
+    corners = np.array([back(p) for p in ((l2[0], l2[1]), (l2[0] + w2, l2[1]),
+                                          (l2[0] + w2, l2[1] + h2), (l2[0], l2[1] + h2))])
+    return CapMatch(float(max(score, 0.0)), tip, tail, float(a), float(sc), corners)

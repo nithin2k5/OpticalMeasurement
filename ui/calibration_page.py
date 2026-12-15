@@ -13,6 +13,8 @@ import numpy as np
 from core.calibration import (CalibrationData, CalibrationError, CalibrationStore, Undistorter,
                               calibrate_lens, calibrate_plane_chessboard, detect_ruler_ticks, scale_from_points,
                               with_lens, with_scale)
+from core.cap_reference import CapReference, cut_reference, encode_reference
+from core.config import AppSettings
 from core.image_processor import ImageLoadError, load_image, to_bgr
 from ui.camera_view import ImageCanvas
 from ui.theme import COLORS, FONT
@@ -27,8 +29,13 @@ PLANE_NOTE = ("The scale is only valid on the plane where it was measured. Place
 
 class CalibrationPage(ctk.CTkFrame):
     def __init__(self, master, store: CalibrationStore, get_calibration: Callable[[], CalibrationData],
-                 on_saved: Callable[[CalibrationData], None], get_camera_frame: Callable[[], np.ndarray | None]):
+                 on_saved: Callable[[CalibrationData], None], get_camera_frame: Callable[[], np.ndarray | None],
+                 get_settings: Callable[[], AppSettings] | None = None,
+                 on_settings_saved: Callable[[AppSettings], None] | None = None):
         super().__init__(master, fg_color="transparent")
+        self.get_settings = get_settings
+        self.on_settings_saved = on_settings_saved
+        self.cap_crop: np.ndarray | None = None
         self.store = store
         self.get_calibration = get_calibration
         self.on_saved = on_saved
@@ -58,12 +65,13 @@ class CalibrationPage(ctk.CTkFrame):
         tabs = ctk.CTkTabview(side, width=340, height=430, command=self._tab_changed)
         tabs.pack(fill="x", padx=6)
         self.tabs = tabs
-        for name in ("Two points", "Ruler", "Chessboard", "Lens"):
+        for name in ("Two points", "Ruler", "Chessboard", "Lens", "Cap"):
             tabs.add(name)
         self._build_two_point(tabs.tab("Two points"))
         self._build_ruler(tabs.tab("Ruler"))
         self._build_chessboard(tabs.tab("Chessboard"))
         self._build_lens(tabs.tab("Lens"))
+        self._build_cap(tabs.tab("Cap"))
 
         self.result = ctk.CTkLabel(side, text="", font=FONT["mono"], justify="left", wraplength=330, anchor="w")
         self.result.pack(fill="x", padx=10, pady=8)
@@ -125,6 +133,81 @@ class CalibrationPage(ctk.CTkFrame):
         self.btn_lens = ctk.CTkButton(t, text="Calibrate lens", command=self.compute_lens)
         self.btn_lens.pack(fill="x", pady=6)
 
+    def _build_cap(self, t) -> None:
+        self._help(t, "Teach the cap once per part type and camera setup: load an inspection image, then drag "
+                      "a box tightly around the cap, starting exactly at its tip and ending where the cap ends. "
+                      "Each inspection then searches the image for this cap, which works even among fixture "
+                      "blocks. Use an image at the inspection resolution.")
+        ctk.CTkButton(t, text="Draw box around the cap", command=self.draw_cap).pack(fill="x", pady=3)
+        self.btn_cap_save = ctk.CTkButton(t, text="Save taught cap", state="disabled", command=self.save_cap,
+                                          fg_color=COLORS["pass"])
+        self.btn_cap_save.pack(fill="x", pady=3)
+        ctk.CTkButton(t, text="Forget taught cap", command=self.clear_cap).pack(fill="x", pady=3)
+        self.cap_status = ctk.CTkLabel(t, text="", font=FONT["small"], wraplength=300, justify="left", anchor="w")
+        self.cap_status.pack(fill="x", pady=(6, 0))
+
+    def _cap_state_text(self) -> str:
+        if self.get_settings is None:
+            return ""
+        d = self.get_settings().detection
+        try:
+            ref = CapReference.from_settings(d)
+        except Exception:  # noqa: BLE001 - shown to the operator
+            return "Taught cap: unreadable, teach it again."
+        if ref is None:
+            return "No cap taught: the cap is located from the cable's thickness profile."
+        h, w = ref.image.shape
+        return f"Taught cap: {w}x{h} px, from a {ref.taught_width} px wide image. Minimum match {d.cap_match_min:.0%}."
+
+    def draw_cap(self) -> None:
+        if self.image is None:
+            messagebox.showinfo("Cap", "Load an inspection image first.", parent=self)
+            return
+        self.canvas.marks, self.canvas.lines, self.canvas.rect = [], [], None
+        self.canvas.render()
+        self.cap_status.configure(text="Drag from the cap tip to the cap's other end, just enclosing its outline.")
+
+        def done(rect):
+            try:
+                self.cap_crop = cut_reference(self.image, rect)
+            except ValueError as e:
+                self.cap_crop = None
+                self.cap_status.configure(text=str(e))
+                self.btn_cap_save.configure(state="disabled")
+                return
+            h, w = self.cap_crop.shape
+            self.cap_status.configure(text=f"Cap box {w}x{h} px. Check that it starts exactly at the tip, "
+                                           "then press Save taught cap.")
+            self.btn_cap_save.configure(state="normal")
+        self.canvas.draw_roi(done)
+
+    def save_cap(self) -> None:
+        if self.cap_crop is None or self.get_settings is None or self.on_settings_saved is None:
+            return
+        import copy
+        new = copy.deepcopy(self.get_settings())
+        new.detection.cap_reference = encode_reference(self.cap_crop)
+        new.detection.cap_reference_width = int(self.image.shape[1])
+        self.on_settings_saved(new)
+        self.cap_crop = None
+        self.btn_cap_save.configure(state="disabled")
+        self.cap_status.configure(text="✔ Saved. " + self._cap_state_text())
+
+    def clear_cap(self) -> None:
+        if self.get_settings is None or self.on_settings_saved is None:
+            return
+        if not self.get_settings().detection.cap_reference:
+            return
+        if not messagebox.askyesno("Cap", "Forget the taught cap? The cap will then be located from the "
+                                          "thickness profile only.", parent=self):
+            return
+        import copy
+        new = copy.deepcopy(self.get_settings())
+        new.detection.cap_reference = ""
+        new.detection.cap_reference_width = 0
+        self.on_settings_saved(new)
+        self.cap_status.configure(text=self._cap_state_text())
+
     # ------------------------------------------------------------ state
     def refresh(self) -> None:
         c = self.get_calibration()
@@ -136,6 +219,8 @@ class CalibrationPage(ctk.CTkFrame):
         if c.has_lens:
             lines.append(f"Lens RMS {c.lens_rms_px:.3f} px ({c.lens_calibrated_at})")
         self.current.configure(text="\n".join(lines))
+        if hasattr(self, "cap_status"):
+            self.cap_status.configure(text=self._cap_state_text())
 
     def _tab_changed(self) -> None:
         self.pending = None

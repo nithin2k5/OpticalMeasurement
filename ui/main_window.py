@@ -125,7 +125,8 @@ class MainWindow(ctk.CTk):
         self.pages = {
             "inspection": self._build_inspection(content),
             "calibration": CalibrationPage(content, self.calib_store, lambda: self.calibration,
-                                           self.on_calibration_saved, self.camera_frame),
+                                           self.on_calibration_saved, self.camera_frame,
+                                           lambda: self.settings, self.on_settings_saved),
             "history": HistoryPage(content, self.db),
             "settings": SettingsPage(content, self.settings, self.on_settings_saved,
                                      lambda: self.calibration.summary() + (

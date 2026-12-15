@@ -42,6 +42,8 @@ FIELDS = {
         ("detection", "min_half_width_px", "Min component radius", "int", "px, above the bare wire"),
         ("detection", "max_half_width_px", "Max component radius", "int", "px, above the foam"),
         ("detection", "max_center_offset_px", "Max cable sag", "int", "px around the fitted axis"),
+        ("detection", "cap_match_min", "Cap match minimum", "float", "0-1, similarity to the taught cap (Calibration > Cap)"),
+        ("detection", "cap_scale_range", "Cap size range", "float", "+- fraction of the taught size searched"),
         ("detection", "max_bend_px", "Max cable bend", "int", "px the centre line may curve away from a straight line; 0 = straight"),
         ("detection", "foam_width_ratio", "Foam / conduit width", "float", "minimum thickness ratio"),
         ("detection", "foam_texture_ratio", "Foam texture ratio", "float", "texture vs smooth parts"),
@@ -138,6 +140,12 @@ class SettingsPage(ctk.CTkFrame):
         self.cal_label.configure(text=self.calibration_info())
 
     def load(self, settings: AppSettings) -> None:
+        # Start from the current settings: values changed elsewhere (ROI, taught
+        # cap) must survive a later Save here.
+        self.settings = settings
+        self._fill(settings)
+
+    def _fill(self, settings: AppSettings) -> None:
         for (sec, attr), (kind, w) in self.widgets.items():
             v = getattr(getattr(settings, sec), attr)
             if kind == "bool":
@@ -205,7 +213,7 @@ class SettingsPage(ctk.CTkFrame):
                                            "press Save. Tolerances are cleared.)", parent=self):
             d = AppSettings()
             d.images_dir, d.database_path = self.settings.images_dir, self.settings.database_path
-            self.load(d)
+            self._fill(d)  # form only: the taught cap and other non-form values are kept
 
     def detect_cameras(self) -> None:
         self.cam_btn.configure(state="disabled", text="Searching...")

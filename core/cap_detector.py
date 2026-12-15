@@ -129,3 +129,32 @@ def detect_cap(p: AxialProfiles, foam_start: float, w_base: float, cfg: Detectio
                      and p.present[j])
     return CapDetection(start, contrast, hidden, tip_unseen, ambiguous,
                         (float(chosen[0]), float(chosen[1])) if chosen else None, method, plausible)
+
+
+def cap_from_match(p: AxialProfiles, s_tip: float, s_tail: float, foam_start: float, w_base: float,
+                   cfg: DetectionSettings, expected_px: tuple[float, float] | None = None) -> CapDetection:
+    """P1 from a taught-cap match: refine the tip on its end face."""
+    if s_tail > s_tip:
+        lo_s, hi_s = s_tip, s_tail
+    else:
+        raise DetectionError("The located cap points away from the foam: check the cap -> foam direction "
+                             "setting and the taught cap.")
+    if s_tip <= cfg.edge_margin_px:
+        raise DetectionError("The cap tip is at the edge of the region of interest: enlarge the ROI.")
+    ok = p.valid & ~np.isnan(p.half_width)
+    hw = np.nan_to_num(p.half_width)
+    a, b = int(np.ceil(lo_s)), int(np.floor(hi_s))
+    sel = ok[a:b]
+    r_cap = float(np.median(hw[a:b][sel])) if sel.any() else max(w_base, 1.0)
+    win = max(3, int(round(0.5 * w_base)))  # the match already places the tip within a few px
+    start, _ = refine_end_face(p, s_tip, 0.0, r_cap, win)
+    body = ok & (hw >= cfg.body_width_ratio * w_base)
+    body_signal = smooth(np.where(body, hw, 0.0), 3)
+    contrast = step_contrast(body_signal, start, max(4, int(round(3 * w_base))), rising=True)
+    end = int(np.floor(foam_start))
+    lo_i = int(np.ceil(start))
+    hidden = float(1.0 - p.present[lo_i:end].mean()) if end > lo_i else 1.0
+    plausible = None
+    if expected_px is not None:
+        plausible = expected_px[0] <= foam_start - start <= expected_px[1]
+    return CapDetection(start, contrast, hidden, 0.0, False, (float(lo_s), float(hi_s)), "taught", plausible)

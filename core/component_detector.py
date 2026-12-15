@@ -162,7 +162,9 @@ class ComponentDetector:
     def __init__(self, settings: DetectionSettings):
         self.cfg = settings
 
-    def find_axis(self, gray: np.ndarray, roi_px: tuple[int, int, int, int]) -> AxisResult:
+    def find_axis(self, gray: np.ndarray, roi_px: tuple[int, int, int, int], anchor=None) -> AxisResult:
+        """``anchor``: optional (tip, tail) image points of a located cap; the
+        traced centre line is made to pass through it."""
         cfg = self.cfg
         x0, y0, x1, y1 = roi_px
         if x1 - x0 < 20 or y1 - y0 < 10:
@@ -223,7 +225,7 @@ class ComponentDetector:
         axis = Axis(origin, u, length)
 
         # --- refinement at full resolution around the coarse axis
-        axis, support = self._refine(gray, axis)
+        axis, support = self._refine(gray, axis, anchor)
         tilt = (axis.angle_deg - cfg.expected_angle_deg + 180.0) % 360.0 - 180.0
         if abs(tilt) > cfg.max_tilt_deg:
             raise DetectionError(
@@ -252,7 +254,7 @@ class ComponentDetector:
         best = np.sqrt(best)
         return (offs[np.argmax(best, axis=0)]).astype(float), best.max(axis=0), thr
 
-    def _refine(self, gray: np.ndarray, axis: Axis) -> tuple[Axis, float]:
+    def _refine(self, gray: np.ndarray, axis: Axis, anchor=None) -> tuple[Axis, float]:
         offsets, best, thr = self._centre_scores(gray, axis)
         ok = best >= thr
         support = float(ok.mean())
@@ -264,14 +266,14 @@ class ComponentDetector:
         u = axis.u + m * axis.n
         u /= np.linalg.norm(u)
         straight = Axis(origin, u, axis.length)
-        bend, bent_support = self._trace_bend(gray, straight)
+        bend, bent_support = self._trace_bend(gray, straight, anchor)
         if bend is None:
             return straight, support
         return Axis(origin, u, axis.length, bend), max(support, bent_support)
 
     BEND_MIN_PX = 1.0  # smaller deviations are left to the straight axis
 
-    def _trace_bend(self, gray: np.ndarray, axis: Axis) -> tuple[np.ndarray | None, float]:
+    def _trace_bend(self, gray: np.ndarray, axis: Axis, anchor=None) -> tuple[np.ndarray | None, float]:
         """Smooth centre-line offset from the straight axis, or None if straight.
 
         Dynamic programming finds the path through the edge-pair scores that
@@ -295,6 +297,18 @@ class ComponentDetector:
         sat = np.clip(np.sqrt(best) / (2.0 * thr), 0, 1)
         sat[sat < 0.5] = 0.0  # below the detection threshold
         n_off, width = sat.shape
+        if anchor is not None:
+            # A located cap: the centre line must run through it.
+            (sa, ta), (sb, tb) = axis.project(anchor[0]), axis.project(anchor[1])
+            if max(abs(ta), abs(tb)) > D - 2:
+                raise DetectionError("The located cap is not on the cable line found in the image. "
+                                     "Check the ROI and the taught cap.")
+            lo, hi = sorted((sa, sb))
+            cols = np.arange(max(0, int(np.ceil(lo))), min(width, int(np.floor(hi)) + 1))
+            if len(cols):
+                target = np.interp(cols, [sa, sb] if sa < sb else [sb, sa], [ta, tb] if sa < sb else [tb, ta])
+                near = np.abs(offs[:, None] - target[None, :]) <= 1.5
+                sat[:, cols] = np.where(near, 3.0, 0.0)
         move, drift = 0.15, 0.004 * np.abs(offs)
         acc = sat[:, 0] - drift
         back = np.zeros((n_off, width), np.int8)

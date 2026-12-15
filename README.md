@@ -52,9 +52,16 @@ access in System Settings → Privacy & Security → Camera.
 4. **Region of interest** – on the *Inspection* screen load an image, press
    **Set ROI** and drag a rectangle around the cap, the foam and some conduit
    *after* the foam (the conduit after the foam is used to confirm the foam's end).
-5. **Orientation** – *Settings → Detection → Cap → foam direction*: 0° when the
+5. **Teach the cap** (recommended) – *Calibration → Cap*: load an inspection
+   image, press *Draw box around the cap* and drag a box tightly around the
+   cap, starting exactly at its tip; *Save taught cap*. Every inspection then
+   searches the image for that cap, which works even when the cap sits among
+   fixture blocks and when the part moves or turns a little. Teach again when
+   the part type, camera position or zoom changes. Without a taught cap the
+   cap is found from the cable's thickness alone, which needs a tight ROI.
+6. **Orientation** – *Settings → Detection → Cap → foam direction*: 0° when the
    cap is on the left of the foam, 180° when it is on the right.
-6. **Tolerances** – *Settings → Tolerances*: min/max for A and B. Until they are
+7. **Tolerances** – *Settings → Tolerances*: min/max for A and B. Until they are
    set, results are INVALID rather than an unchecked PASS.
 
 ## Operation
@@ -116,7 +123,12 @@ All processing is in `core/` and is independent of the GUI.
    conduit it sits on and usually textured. The conduit's width is taken as the
    width level that the part returns to *after* the foam; candidates are ranked
    by conduit on both sides, then by strength.
-5. **Cap, P1** (`cap_detector.py`): from the foam back towards the cap, the
+5. **Cap, P1** (`cap_reference.py`, `cap_detector.py`): with a taught cap,
+   the image is searched for it (normalised correlation over small rotations
+   and sizes, insensitive to brightness changes); the match anchors the centre
+   line, the measured foam is the first one after the cap, and P1 is refined on
+   the tip's end face. A weak match is "cap not found" (INVALID). Without a
+   taught cap: from the foam back towards the cap, the
    visible chain is followed (bridging short stretches with no contrast, e.g. a
    fixture crossing in front); the cap is the outermost thick section on it.
    Where the cap's outline fades into the background, the tip is reported as
@@ -124,6 +136,8 @@ All processing is in `core/` and is independent of the GUI.
 6. **Sub-pixel boundaries**: each boundary is located on the end face itself –
    the peak of the along-axis gradient in the band between the thin and thick
    radii, measured on the *linear* greyscale image (tone mapping shifts edges).
+   Upper and lower halves are located separately and averaged, so a face cut
+   at a slant is measured at its middle.
 7. **Validation** (`image_validator.py`, `measurement_engine.py`): order
    P1 < P2 < P3, minimum lengths, not touching the ROI edge, hidden fraction,
    conduit visible after the foam (otherwise the foam end may be obstructed),
@@ -173,6 +187,10 @@ the software without real parts.
   cap tip (within 3 px of the operator's mark), not on the eyelet, and P2/P3 on
   the foam ends. With the whole machine in view the cap is lost among the
   fixture blocks and the result is rejected, which is why the ROI matters.
+  With the cap taught from this photo, the whole frame is measured correctly,
+  also after shifting the image 70 px, turning it 2.5° and darkening it 20 %
+  (within 2 px along the cable). The cap was taught and tested on the same
+  photo, so photos of other parts are still needed to confirm it.
 
 ## Tests
 
