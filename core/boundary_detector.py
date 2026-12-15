@@ -194,10 +194,11 @@ def compute_profiles(gray: np.ndarray, lab: np.ndarray, axis: Axis, cfg: Detecti
     d_max = cfg.max_center_offset_px
     radii = np.arange(cfg.min_half_width_px, cfg.max_half_width_px + 1)
     half = int(cfg.max_half_width_px + d_max + 3)
-    strip = sample_strip(gray, axis.origin, axis.u, axis.n, axis.length, -half, half)
-    lab_strip = sample_strip(lab, axis.origin, axis.u, axis.n, axis.length, -half, half)
+    bend = axis.bend
+    strip = sample_strip(gray, axis.origin, axis.u, axis.n, axis.length, -half, half, bend=bend)
+    lab_strip = sample_strip(lab, axis.origin, axis.u, axis.n, axis.length, -half, half, bend=bend)
     lin_strip = strip if linear is None else sample_strip(linear, axis.origin, axis.u, axis.n, axis.length,
-                                                          -half, half)
+                                                          -half, half, bend=bend)
     gy = vertical_gradient(strip, 0.8)
     thr = edge_threshold(gy, cfg.sensitivity)
     c0 = half

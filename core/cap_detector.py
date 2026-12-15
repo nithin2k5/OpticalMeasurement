@@ -68,6 +68,19 @@ def detect_cap(p: AxialProfiles, foam_start: float, w_base: float, cfg: Detectio
 
     cands = [(s, e) for s, e in runs(thick) if s >= chain_start and s > cfg.edge_margin_px]
 
+    # A clearly visible stretch of bare wire (thinner than the conduit) ends the
+    # part: anything thick beyond it (an eyelet or terminal, a fixture) is not
+    # the cap. Cut there only if a thick section remains between the wire and
+    # the foam, so a stretch of conduit that merely looks thin cannot remove
+    # the real cap.
+    wire = ok[:end] & p.present[:end] & (hw[:end] < cfg.body_width_ratio * w_base)
+    wire = remove_short(close_gaps(wire, 2), max(cfg.min_segment_px, int(round(2 * w_base))))
+    for ws, we in reversed(runs(wire)):
+        inside = [c for c in cands if c[0] >= we]
+        if inside:
+            cands = inside
+            break
+
     plausible = None
     chosen = None
     method = "thick-section"

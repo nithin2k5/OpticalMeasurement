@@ -167,6 +167,12 @@ the software without real parts.
   edge and a yellow tape mark. The photo carries drawn lines exactly at the
   boundaries and its scale (~0.5 mm/px) is far coarser than an inspection
   camera's, so it confirms the method works on the real part, not its accuracy.
+* **Machine photograph** (`tests/data/machine_eyelet_bent.png`, 1599×899): the
+  cable bends a few degrees between cap and foam and an eyelet terminal lies
+  beyond the cap. With a region of interest around the cable, P1 falls on the
+  cap tip (within 3 px of the operator's mark), not on the eyelet, and P2/P3 on
+  the foam ends. With the whole machine in view the cap is lost among the
+  fixture blocks and the result is rejected, which is why the ROI matters.
 
 ## Tests
 

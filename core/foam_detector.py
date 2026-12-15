@@ -126,6 +126,11 @@ def _analyse(p: AxialProfiles, cfg: DetectionSettings, w_base: float) -> FoamAna
             conduit_after=_conduit_beside(p, end, w_base, cfg, after=True),
             conduit_before=_conduit_beside(p, start, w_base, cfg, after=False),
         ))
+    # A small fraction of the strongest section is a blip (a fitting, a mark,
+    # a fixture edge), not a foam, however clean its surroundings look.
+    if cands:
+        top = max(c.strength for c in cands)
+        cands = [c for c in cands if c.strength >= 0.2 * top]
     # The foam sits on the conduit, which continues after it (always) and
     # before it (unless the cap adjoins the foam directly).
     cands.sort(key=lambda c: (c.conduit_after, c.conduit_before, c.strength), reverse=True)

@@ -6,6 +6,11 @@ either way). ``edge_pair_map`` scores every point by how strongly it is the
 midpoint of such a pair; a line search over the allowed tilt range then picks
 the straight line that is supported along most of its length, and a robust
 fit at full resolution refines it.
+
+A cable is rarely perfectly straight. Within ``max_bend_px`` of that line the
+actual centre line is then traced (a smooth path through the edge-pair
+scores), and the axis carries it as a per-position offset ("bend"): points,
+profiles and projections all follow the part, not the chord.
 """
 from __future__ import annotations
 
@@ -27,6 +32,12 @@ class Axis:
     origin: np.ndarray  # image point at s = 0
     u: np.ndarray  # unit vector along the axis, from cap towards foam
     length: float  # usable length in px (s in [0, length])
+    bend: np.ndarray | None = None  # centre-line offset along n at s = 0, 1, 2, ... (None = straight)
+
+    def offset(self, s):
+        if self.bend is None:
+            return np.zeros_like(np.asarray(s, float))
+        return np.interp(s, np.arange(len(self.bend), dtype=float), self.bend)
 
     @property
     def n(self) -> np.ndarray:
@@ -37,19 +48,22 @@ class Axis:
         return math.degrees(math.atan2(self.u[1], self.u[0]))
 
     def point(self, s: float, t: float = 0.0) -> np.ndarray:
-        return self.origin + s * self.u + t * self.n
+        return self.origin + s * self.u + (t + float(self.offset(s))) * self.n
 
     def project(self, p) -> tuple[float, float]:
         d = np.asarray(p, float) - self.origin
-        return float(d @ self.u), float(d @ self.n)
+        s = float(d @ self.u)
+        return s, float(d @ self.n) - float(self.offset(s))
 
 
 def sample_strip(image: np.ndarray, origin, u, n, length: float, t_min: float, t_max: float,
-                 interp: int = cv2.INTER_LINEAR) -> np.ndarray:
-    """Resample ``image`` on the grid origin + s*u + t*n (rows = t, columns = s)."""
+                 interp: int = cv2.INTER_LINEAR, bend: np.ndarray | None = None) -> np.ndarray:
+    """Resample ``image`` on the grid origin + s*u + (t + bend(s))*n (rows = t, columns = s)."""
     s = np.arange(0.0, max(1.0, length), 1.0, dtype=np.float32)
     t = np.arange(t_min, t_max + 1e-6, 1.0, dtype=np.float32)
     S, T = np.meshgrid(s, t)
+    if bend is not None:
+        T = T + np.interp(s, np.arange(len(bend), dtype=float), bend).astype(np.float32)[None, :]
     mx = (origin[0] + S * u[0] + T * n[0]).astype(np.float32)
     my = (origin[1] + S * u[1] + T * n[1]).astype(np.float32)
     src = image.astype(np.float32) if image.dtype != np.float32 else image
@@ -249,4 +263,64 @@ class ComponentDetector:
         origin = axis.point(0.0, b)
         u = axis.u + m * axis.n
         u /= np.linalg.norm(u)
-        return Axis(origin, u, axis.length), support
+        straight = Axis(origin, u, axis.length)
+        bend, bent_support = self._trace_bend(gray, straight)
+        if bend is None:
+            return straight, support
+        return Axis(origin, u, axis.length, bend), max(support, bent_support)
+
+    BEND_MIN_PX = 1.0  # smaller deviations are left to the straight axis
+
+    def _trace_bend(self, gray: np.ndarray, axis: Axis) -> tuple[np.ndarray | None, float]:
+        """Smooth centre-line offset from the straight axis, or None if straight.
+
+        Dynamic programming finds the path through the edge-pair scores that
+        collects the most support while moving at most 1 px sideways per px
+        along the axis and paying for every move, so it follows the cable and
+        stays put where nothing is visible instead of chasing clutter.
+        """
+        cfg = self.cfg
+        D = int(cfg.max_bend_px)
+        if D <= cfg.max_center_offset_px:
+            return None, 0.0
+        radii = np.arange(cfg.min_half_width_px, cfg.max_half_width_px + 1)
+        half = cfg.max_half_width_px + D + 3
+        strip = sample_strip(gray, axis.origin, axis.u, axis.n, axis.length, -half, half)
+        gy = vertical_gradient(strip, 1.0)
+        thr = edge_threshold(gy, cfg.sensitivity)
+        offs = np.arange(-D, D + 1)
+        best = np.zeros((len(offs), gy.shape[1]), np.float32)
+        for r in radii:
+            np.maximum(best, -gy[half + offs - r] * gy[half + offs + r], out=best)
+        sat = np.clip(np.sqrt(best) / (2.0 * thr), 0, 1)
+        sat[sat < 0.5] = 0.0  # below the detection threshold
+        n_off, width = sat.shape
+        move, drift = 0.15, 0.004 * np.abs(offs)
+        acc = sat[:, 0] - drift
+        back = np.zeros((n_off, width), np.int8)
+        neg = np.full(1, -np.inf)
+        for x in range(1, width):
+            up = np.concatenate([neg, acc[:-1]]) - move  # came from offset - 1
+            down = np.concatenate([acc[1:], neg]) - move  # came from offset + 1
+            choice = np.argmax(np.stack([acc, up, down]), axis=0)
+            acc = np.choose(choice, [acc, up, down]) + sat[:, x] - drift
+            back[:, x] = choice
+        k = int(np.argmax(acc))
+        path = np.empty(width, int)
+        for x in range(width - 1, -1, -1):
+            path[x] = k
+            k += (0, -1, 1)[back[k, x]]
+        on = sat[path, np.arange(width)] > 0
+        if on.sum() < max(5, 0.1 * width):
+            return None, 0.0
+        # Weighted smoothing over the supported columns only.
+        w = on.astype(np.float32)
+        sig = 15.0
+        num = cv2.GaussianBlur((offs[path] * w).reshape(1, -1).astype(np.float32), (0, 0), sig).ravel()
+        den = cv2.GaussianBlur(w.reshape(1, -1), (0, 0), sig).ravel()
+        good = den > 1e-3
+        xs = np.arange(width, dtype=float)
+        bend = np.interp(xs, xs[good], num[good] / den[good])
+        if np.max(np.abs(bend)) < self.BEND_MIN_PX:
+            return None, 0.0
+        return bend, float(on.mean())

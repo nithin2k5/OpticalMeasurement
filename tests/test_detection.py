@@ -119,6 +119,40 @@ def test_reference_photograph():
     assert res.details["tilt_deg"] == pytest.approx(-1.9, abs=0.5)
 
 
+def _machine_photo(roi):
+    img = load_image(DATA / "machine_eyelet_bent.png")
+    s = AppSettings()
+    s.detection.roi = roi
+    return MeasurementEngine(s, CalibrationData()).inspect(img, "machine")
+
+
+@pytest.mark.parametrize("roi", [[0.0, 0.42, 0.6, 0.62],  # includes the eyelet terminal beyond the cap
+                                 [0.03, 0.45, 0.55, 0.58]])
+def test_machine_photo_bent_cable_with_eyelet(roi):
+    """Second supplied photo (1599x899): the cable bends by a few degrees between
+    cap and foam, and a ring terminal lies beyond the cap on the bare wire.
+    P1 is the black cap's tip (x~119 as marked by the operator), not the
+    eyelet; P2/P3 are the foam's ends."""
+    res = _machine_photo(roi)
+    assert res.accepted, res.errors
+    x = {k: v[0] for k, v in res.points.items()}
+    assert x["P1"] == pytest.approx(121, abs=4)
+    assert x["P2"] == pytest.approx(380, abs=4)
+    assert x["P3"] == pytest.approx(749.5, abs=4)
+    assert res.axis.bend is not None
+
+
+def test_machine_photo_full_frame_is_never_accepted_wrong():
+    """Whole machine in view: the cap is lost among the fixture blocks. The
+    result may be rejected, but if accepted the points must be right."""
+    res = _machine_photo([0.0, 0.0, 1.0, 1.0])
+    if res.accepted:
+        x = {k: v[0] for k, v in res.points.items()}
+        assert x["P1"] == pytest.approx(121, abs=4)
+        assert x["P2"] == pytest.approx(380, abs=4)
+        assert x["P3"] == pytest.approx(749.5, abs=4)
+
+
 def test_corrupted_and_unsupported_files(tmp_path):
     bad = tmp_path / "broken.png"
     bad.write_bytes(b"not an image at all")

@@ -81,6 +81,7 @@ class DetectionSettings:
     min_half_width_px: int = 2
     max_half_width_px: int = 40
     max_center_offset_px: int = 3  # tolerated sag of the cable around the fitted axis
+    max_bend_px: int = 30  # how far the traced centre line may leave the straight axis (0 = straight only)
     body_width_ratio: float = 0.7  # min width (x conduit width) that counts as component body
     cap_width_ratio: float = 1.3  # cap thickness relative to the conduit
     foam_width_ratio: float = 1.4  # foam thickness relative to the conduit

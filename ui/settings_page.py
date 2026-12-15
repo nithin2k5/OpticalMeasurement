@@ -42,6 +42,7 @@ FIELDS = {
         ("detection", "min_half_width_px", "Min component radius", "int", "px, above the bare wire"),
         ("detection", "max_half_width_px", "Max component radius", "int", "px, above the foam"),
         ("detection", "max_center_offset_px", "Max cable sag", "int", "px around the fitted axis"),
+        ("detection", "max_bend_px", "Max cable bend", "int", "px the centre line may curve away from a straight line; 0 = straight"),
         ("detection", "foam_width_ratio", "Foam / conduit width", "float", "minimum thickness ratio"),
         ("detection", "foam_texture_ratio", "Foam texture ratio", "float", "texture vs smooth parts"),
         ("detection", "cap_width_ratio", "Cap / conduit width", "float", "minimum thickness ratio"),
