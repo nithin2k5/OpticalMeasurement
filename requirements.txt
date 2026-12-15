@@ -1,7 +1,12 @@
-# OptiLength 2D runtime dependencies (Python 3.11+)
-numpy>=1.26
 opencv-python>=4.8
+numpy>=1.24
+customtkinter>=5.2
 Pillow>=10.0
+pandas>=2.0
+openpyxl>=3.1      # Excel export
 
-# Test dependencies
-pytest>=7.4
+# development / testing
+pytest>=7.0
+
+# optional, only for future PLC / hardware communication:
+# pyserial>=3.5

@@ -1,30 +1,14 @@
-# Python
 __pycache__/
-*.py[cod]
-*.egg-info/
+*.pyc
 .pytest_cache/
 .venv/
 venv/
-.coverage
-htmlcov/
 
-# Runtime data (generated on the workstation, never committed)
-storage/captures/*
-storage/reports/*
-storage/samples/*
-storage/logs/*
-storage/*.db
-!storage/captures/.gitkeep
-!storage/reports/.gitkeep
-!storage/samples/.gitkeep
-!storage/logs/.gitkeep
+# runtime data: inspection history, logs, saved inspection images
+data/
+images/*
+!images/.gitkeep
 
-# Machine-specific calibration (each station must be calibrated on site)
+# site-specific calibration (camera, lens, mm/px) - recreated on each machine
 config/calibration.json
-config/calibration_history/
-
-# IDE / OS
-.idea/
-.vscode/
-Thumbs.db
-.DS_Store
+config/*.tmp

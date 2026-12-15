@@ -1,152 +1,140 @@
-"""Tests: cable detection, reference detection, invalid-reference handling."""
+"""Detection of P1, P2, P3 on rendered parts with exact ground truth, and on
+the supplied reference photograph."""
+from pathlib import Path
 
-from __future__ import annotations
-
-import cv2
 import numpy as np
 import pytest
 
-from tests.conftest import render
-from vision.cable_detector import CableDetector, normalise_direction
-from vision.image_processor import ImageError, ProcessingParams, preprocess, to_gray, validate_image
-from vision.reference_detector import ReferenceConfig, ReferenceDetector
+from core.calibration import CalibrationData
+from core.config import AppSettings
+from core.image_processor import ImageLoadError, load_image
+from core.measurement_engine import MeasurementEngine
+from tests.conftest import part, scene
+from tests.synthetic import render
 
-PARAMS = ProcessingParams()
-
-
-def _ref(key, roi, polarity="any", method="edge", select="strongest"):
-    return ReferenceConfig(key=key, label=key, roi=tuple(roi), method=method, polarity=polarity, edge_select=select)
+DATA = Path(__file__).parent / "data"
 
 
-class TestImageProcessor:
-    def test_rejects_bad_images(self):
-        for bad in (None, np.zeros((0, 0), np.uint8), np.zeros((50, 50), np.float32), np.zeros((8, 8), np.uint8)):
-            with pytest.raises(ImageError):
-                validate_image(bad)
-
-    def test_gray_conversion(self):
-        assert to_gray(np.zeros((20, 30, 3), np.uint8)).shape == (20, 30)
-        assert to_gray(np.zeros((20, 30, 4), np.uint8)).shape == (20, 30)
+def run(p, s, settings=None):
+    img, truth = render(p, s)
+    res = MeasurementEngine(settings or AppSettings(), CalibrationData()).inspect(img, "test")
+    return res, truth
 
 
-class TestNormaliseDirection:
-    @pytest.mark.parametrize("vec,expected", [((-1, 0), (1, 0)), ((1, 0.1), (1, 0.1)),
-                                              ((0, -1), (0, 1)), ((-1, -0.2), (1, 0.2))])
-    def test_direction(self, vec, expected):
-        ux, uy = normalise_direction(*vec)
-        ex, ey = np.array(expected) / np.hypot(*expected)
-        assert (ux, uy) == pytest.approx((ex, ey))
+def errors_along_axis(res, truth):
+    return {k: float(np.dot(np.asarray(res.points[k]) - truth[k], truth["u"])) for k in ("P1", "P2", "P3")}
 
 
-class TestCableDetector:
-    @pytest.mark.parametrize("angle", [0.0, 2.0, -3.0])
-    def test_axis_angle_and_width(self, angle):
-        img, _ = render(angle_deg=angle, seed=31)
-        det = CableDetector(PARAMS).detect(preprocess(img, PARAMS))
-        assert det.found and det.method == "contour"
-        assert det.angle_deg == pytest.approx(angle, abs=0.15)
-        assert det.width_px == pytest.approx(60.0, abs=3.0)
-
-    def test_no_cable(self):
-        blank = np.full((1080, 1920, 3), 215, np.uint8)
-        det = CableDetector(PARAMS).detect(preprocess(blank, PARAMS))
-        assert not det.found
-        assert det.message
-
-    def test_fixed_axis_mode(self):
-        img, _ = render(seed=32)
-        params = ProcessingParams(axis_mode="fixed", fixed_axis_angle_deg=0.0)
-        det = CableDetector(params).detect(preprocess(img, params))
-        assert det.found and det.method == "fixed"
-        assert det.axis_point[1] == pytest.approx(540, abs=5)
-
-    def test_light_cable_on_dark_background(self):
-        img = np.full((600, 1000), 30, np.uint8)
-        cv2.rectangle(img, (100, 280), (900, 330), 200, -1)
-        params = ProcessingParams(cable_polarity="light")
-        det = CableDetector(params).detect(preprocess(img, params))
-        assert det.found
-        assert det.width_px == pytest.approx(51, abs=3)
+ACCEPT_CASES = {
+    "nominal": (part(), scene()),
+    "rotated +4 deg": (part(), scene(angle_deg=4.0)),
+    "rotated -3 deg": (part(), scene(angle_deg=-3.0, seed=11)),
+    "cap same grey as foam": (part(cap_level=95.0), scene(seed=5)),
+    "black cap": (part(cap_level=30.0), scene(seed=6)),
+    "dim lighting": (part(), scene(brightness=0.55, seed=7)),
+    "bright lighting": (part(), scene(brightness=1.3, seed=8)),
+    "fixture across conduit": (part(), scene(occluders=[(375, 0, 388, 300, 40.0)])),
+    "shifted position": (part(), scene(center=(420.0, 140.0), seed=9)),
+    "different lengths": (part(cap_px=150.0, foam_px=300.0), scene(seed=12)),
+}
 
 
-class TestReferenceDetector:
-    def _detect(self, img, ref, params=PARAMS):
-        pre = preprocess(img, params)
-        cable = CableDetector(params).detect(pre)
-        return ReferenceDetector(params).detect(pre, cable, ref)
+@pytest.mark.parametrize("name", list(ACCEPT_CASES))
+def test_boundaries_found_accurately(name):
+    p, s = ACCEPT_CASES[name]
+    res, truth = run(p, s)
+    assert res.accepted, res.errors
+    err = errors_along_axis(res, truth)
+    assert all(abs(e) <= 0.75 for e in err.values()), err
+    assert res.confidence >= 0.8
+    # lengths in px (no calibration -> INVALID, but the px values are reported)
+    assert res.cap_px == pytest.approx(p.cap_px, abs=1.0)
+    assert res.foam_px == pytest.approx(p.foam_px, abs=1.0)
 
-    @pytest.mark.parametrize("key,roi,polarity", [("R1", (220, 400, 160, 280), "falling"),
-                                                  ("R2", (1020, 400, 160, 280), "rising"),
-                                                  ("R3", (1620, 400, 160, 280), "rising")])
-    def test_subpixel_accuracy(self, key, roi, polarity):
-        img, truth = render(seed=41)
-        det = self._detect(img, _ref(key, roi, polarity))
-        assert det.valid, det.message
-        assert det.point[0] == pytest.approx(truth[f"{key}_px"][0], abs=0.25)
-        assert det.confidence >= 0.8
 
-    def test_polarity_selects_correct_edge(self):
-        # ROI covering both sleeve edges (start = rising at x=1100, end = falling at x=1250).
-        img, _ = render(seed=42)
-        rising = self._detect(img, _ref("R2", (1040, 400, 260, 280), "rising"))
-        falling = self._detect(img, _ref("R2", (1040, 400, 260, 280), "falling"))
-        assert rising.valid and falling.valid
-        assert rising.point[0] == pytest.approx(1100, abs=0.3)
-        assert falling.point[0] == pytest.approx(1250, abs=0.3)
+def test_axis_follows_component_not_image_rows():
+    res, truth = run(part(), scene(angle_deg=4.0))
+    assert res.details["tilt_deg"] == pytest.approx(4.0, abs=0.2)
+    d = res.axis.u
+    assert abs(float(np.dot(d, truth["u"]))) == pytest.approx(1.0, abs=1e-4)
 
-    def test_first_last_selection(self):
-        img, _ = render(seed=43)
-        first = self._detect(img, _ref("R2", (1040, 400, 260, 280), "any", select="first"))
-        last = self._detect(img, _ref("R2", (1040, 400, 260, 280), "any", select="last"))
-        assert first.point[0] == pytest.approx(1100, abs=0.3)
-        assert last.point[0] == pytest.approx(1250, abs=0.3)
 
-    def test_ambiguous_edges_rejected(self):
-        # With polarity "any" both sleeve edges are equally strong -> must not guess.
-        img, _ = render(seed=44)
-        det = self._detect(img, _ref("R2", (1040, 400, 260, 280), "any", select="strongest"))
-        assert not det.valid
-        assert "Ambiguous" in det.message
+def test_cap_on_the_right_with_expected_angle_180():
+    s = AppSettings()
+    s.detection.expected_angle_deg = 180.0
+    res, truth = run(part(), scene(angle_deg=180.0, seed=13), s)
+    assert res.accepted, res.errors
+    err = errors_along_axis(res, truth)
+    assert all(abs(e) <= 0.75 for e in err.values()), err
 
-    def test_missing_feature_is_invalid(self):
-        img, _ = render(remove_reference="R2", seed=45)
-        det = self._detect(img, _ref("R2", (1020, 400, 160, 280), "rising"))
-        assert not det.valid and det.point is None
 
-    def test_roi_off_cable_is_invalid(self):
-        img, _ = render(seed=46)
-        det = self._detect(img, _ref("R2", (1020, 50, 160, 100), "rising"))
-        assert not det.valid
-        assert "does not pass" in det.message
+@pytest.mark.parametrize("name, p, s, expected", [
+    ("blurred", part(), scene(blur_sigma=4.0), "blurry"),
+    ("foam end obstructed", part(), scene(occluders=[(560, 90, 760, 210, 60.0)]), "obstructed"),
+    ("excessively tilted", part(), scene(angle_deg=20.0), "tilted"),
+])
+def test_rejected_with_reason(name, p, s, expected):
+    res, _ = run(p, s)
+    assert not res.accepted
+    assert res.overall.value == "INVALID"
+    assert res.cap_mm is None and res.foam_mm is None
+    assert any(expected in e for e in res.errors), res.errors
 
-    def test_roi_outside_image_is_invalid(self):
-        img, _ = render(seed=47)
-        det = self._detect(img, _ref("R2", (5000, 5000, 100, 100)))
-        assert not det.valid
 
-    def test_noise_robustness(self):
-        img, truth = render(noise_sigma=10.0, seed=48)
-        det = self._detect(img, _ref("R3", (1620, 400, 160, 280), "rising"))
-        assert det.valid, det.message
-        assert det.point[0] == pytest.approx(truth["R3_px"][0], abs=0.5)
+def test_no_component_is_invalid():
+    res, _ = run(part(r_cap=0, r_foam=0, r_conduit=0, r_wire=0), scene())
+    assert not res.accepted
+    assert res.overall.value == "INVALID"
 
-    def test_blob_method(self):
-        # Bright tape marker on a dark cable: leading edge at x=800, trailing at x=860.
-        img = np.full((600, 1400), 215, np.uint8)
-        cv2.rectangle(img, (100, 270), (1300, 329), 45, -1)
-        cv2.rectangle(img, (800, 270), (859, 329), 240, -1)
-        img = cv2.GaussianBlur(img, (0, 0), 1.0)
-        params = ProcessingParams()
-        lead = self._detect(img, _ref("R2", (740, 200, 180, 200), method="blob", select="first"), params)
-        trail = self._detect(img, _ref("R2", (740, 200, 180, 200), method="blob", select="last"), params)
-        centre = self._detect(img, _ref("R2", (740, 200, 180, 200), method="blob", select="strongest"), params)
-        assert lead.valid and trail.valid and centre.valid
-        assert lead.point[0] == pytest.approx(800, abs=1.5)
-        assert trail.point[0] == pytest.approx(859, abs=1.5)
-        assert centre.point[0] == pytest.approx(829.5, abs=1.0)
 
-    def test_blob_missing(self):
-        img = np.full((600, 1400), 215, np.uint8)
-        cv2.rectangle(img, (100, 270), (1300, 329), 45, -1)
-        det = self._detect(img, _ref("R2", (740, 200, 180, 200), method="blob"))
-        assert not det.valid
+def test_low_contrast_cap_is_never_accepted_with_a_wrong_tip():
+    """Cap nearly the background's grey: either measured correctly or rejected."""
+    for seed, angle in ((3, -4.0), (10, 0.0), (14, 2.0)):
+        res, truth = run(part(cap_level=170.0), scene(seed=seed, angle_deg=angle))
+        if res.accepted:
+            assert abs(errors_along_axis(res, truth)["P1"]) <= 1.0, (seed, res.points)
+
+
+def test_uploaded_and_camera_images_share_the_pipeline():
+    img, _ = render(part(), scene())
+    engine = MeasurementEngine(AppSettings(), CalibrationData())
+    a, b = engine.inspect(img, "file.png"), engine.inspect(img.copy(), "camera 0")
+    assert a.points == b.points
+
+
+def test_reference_photograph():
+    """The supplied photo (877 px wide, annotated by hand). P1 and P3 agree with
+    the hand-drawn lines; P2 lies a few px before the line, where the foam's
+    tapered start meets the steel plate's edge and a yellow tape mark."""
+    img = load_image(DATA / "reference_annotated.png")
+    s = AppSettings()
+    s.detection.roi = [0.1, 0.4, 0.6, 0.55]
+    s.detection.max_half_width_px = 15
+    res = MeasurementEngine(s, CalibrationData()).inspect(img, "reference")
+    assert res.accepted, res.errors
+    x = {k: v[0] for k, v in res.points.items()}
+    assert x["P1"] == pytest.approx(133, abs=4)
+    assert x["P2"] == pytest.approx(300, abs=9)
+    assert x["P3"] == pytest.approx(376, abs=3)
+    assert res.details["tilt_deg"] == pytest.approx(-1.9, abs=0.5)
+
+
+def test_corrupted_and_unsupported_files(tmp_path):
+    bad = tmp_path / "broken.png"
+    bad.write_bytes(b"not an image at all")
+    with pytest.raises(ImageLoadError, match="corrupted"):
+        load_image(bad)
+    with pytest.raises(ImageLoadError, match="Unsupported"):
+        load_image(tmp_path / "scan.tiff")
+    empty = tmp_path / "empty.jpg"
+    empty.write_bytes(b"")
+    with pytest.raises(ImageLoadError, match="empty"):
+        load_image(empty)
+    with pytest.raises(ImageLoadError, match="not found"):
+        load_image(tmp_path / "missing.bmp")
+
+
+def test_tiny_or_empty_image_is_invalid():
+    engine = MeasurementEngine(AppSettings(), CalibrationData())
+    assert engine.inspect(np.zeros((20, 20, 3), np.uint8)).overall.value == "INVALID"
+    assert engine.inspect(np.zeros((0, 0, 3), np.uint8)).overall.value == "INVALID"

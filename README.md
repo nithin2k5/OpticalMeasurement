@@ -1,245 +1,227 @@
-# OptiLength 2D
+# Foam & Cap Measurement System
 
-**Dual-zone optical cable length measurement and inspection system**
+Desktop machine-vision application that measures two lengths on a cylindrical
+cable part from a fixed camera or an uploaded photo:
 
-OptiLength 2D measures two sections of an electrical cable with a fixed
-overhead camera and judges each against its own tolerance:
+| | Measurement | From → to | Drawn as |
+|---|---|---|---|
+| **A** | Cap length | P1 (cap tip) → P2 (cap/foam junction) | yellow line |
+| **B** | Foam length | P2 → P3 (foam end) | red line |
 
-| | From → To | Result |
-|---|---|---|
-| **M1** | Reference 1 → Reference 2 | length in mm, deviation, OK/NG |
-| **M2** | Reference 2 → Reference 3 | length in mm, deviation, OK/NG |
+P1, P2 and P3 are marked in green on the image. Each length is checked against
+its limits; the part is **PASS** when both pass, **FAIL** when either fails, and
+**INVALID** when the image, the detection or the calibration cannot support a
+measurement. An INVALID result never shows a length and can never be stored as
+PASS (enforced in code and by the database schema).
 
-Reference 2 is shared by both measurements. The overall cable length is not
-measured. The overall result is **OK only when M1 and M2 are both OK**. If a
-reference position cannot be detected reliably, the result is **ERROR** and
-no value is substituted.
-
-Built with Python 3.11+, Tkinter/ttk, OpenCV, NumPy and SQLite.
-
-> **Accuracy statement.** This software does not claim any measurement
-> accuracy. Accuracy depends on the camera, lens, lighting, fixture and
-> calibration of each station. It must be established with the procedure in
-> [`docs/VALIDATION.md`](docs/VALIDATION.md).
-
----
-
-## Contents
-1. [Installation](#installation)
-2. [Quick start (image test mode)](#quick-start-image-test-mode)
-3. [Running with a camera](#running-with-a-camera)
-4. [Operating the dashboard](#operating-the-dashboard)
-5. [Calibration](#calibration)
-6. [Measurement configuration](#measurement-configuration)
-7. [Inspection history & reports](#inspection-history--reports)
-8. [Architecture](#architecture)
-9. [Testing](#testing)
-10. [Limitations](#limitations)
-
----
+Python · OpenCV · NumPy · CustomTkinter · Pillow · pandas · SQLite.
+Runs on Windows and macOS (and Linux).
 
 ## Installation
 
-Requirements: Python **3.11 or newer** with Tk (included in the python.org
-Windows/macOS installers; on Debian/Ubuntu run `sudo apt install python3-tk`).
-
 ```bash
-git clone <repository-url> OptiLength2D
-cd OptiLength2D
 python -m venv .venv
-# Windows:  .venv\Scripts\activate
-# Linux:    source .venv/bin/activate
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
+python main.py
 ```
 
-## Quick start (image test mode)
+Python 3.11 or newer. On macOS, grant the terminal (or the packaged app) camera
+access in System Settings → Privacy & Security → Camera.
 
-Without a camera, the application can replay still images. This is the
-clearly labelled **IMAGE TEST MODE**.
+## First-time setup (in this order)
+
+1. **Camera** – *Settings → Camera*: camera index (*Detect cameras* lists them),
+   resolution, exposure. Measurements and calibration belong to one resolution.
+2. **Lens distortion** (recommended) – *Calibration → Lens*: 10–20 photos of a
+   printed chessboard in different positions and tilts covering the whole frame,
+   taken with the inspection camera at the inspection resolution.
+3. **Pixel-to-mm scale** – *Calibration*, one of:
+   * **Two points**: click two points a known distance apart (gauge block,
+     reference part), type the distance. `mm_per_pixel = known_mm / pixel_distance`.
+   * **Ruler**: click the start and end of a span along a ruler's graduations;
+     the ticks between them are detected (green marks) and their spacing gives
+     the scale. Adjust the points and detect again if a tick is missed.
+   * **Chessboard**: a chessboard lying in the measurement plane gives a full
+     plane mapping, which also corrects perspective when the camera is not
+     exactly square to the part.
+
+   **The reference must lie in the plane of the part's axis.** A reference that
+   is nearer to or farther from the camera has a different mm/px; a single
+   ratio is only correct on the plane where it was measured.
+4. **Region of interest** – on the *Inspection* screen load an image, press
+   **Set ROI** and drag a rectangle around the cap, the foam and some conduit
+   *after* the foam (the conduit after the foam is used to confirm the foam's end).
+5. **Orientation** – *Settings → Detection → Cap → foam direction*: 0° when the
+   cap is on the left of the foam, 180° when it is on the right.
+6. **Tolerances** – *Settings → Tolerances*: min/max for A and B. Until they are
+   set, results are INVALID rather than an unchecked PASS.
+
+## Operation
+
+**Image Upload**: *Browse Image…* (JPG, JPEG, PNG, BMP). With *Process uploads
+immediately* on (default) it is measured at once, otherwise press *Process Image*.
+Browse again to replace it.
+
+**Live Camera**: *Connect* shows the video. *Capture & Inspect* (or the space
+bar) measures the current frame. *Start Inspection* enables the configured
+trigger (*Settings → Inspection*):
+
+* `manual` – only on *Capture* / space;
+* `interval` – one inspection every N seconds;
+* `motion` – one inspection per part: after the scene moves (part exchanged)
+  and then stays still for the configured number of frames.
+
+Only triggered inspections are saved, never every video frame. A lost camera is
+reported in the header and reconnected automatically.
+
+Both modes run the same pipeline. Results, confidence and messages appear on
+the right; *Original / Annotated* switches the view. Mouse wheel zooms, right-
+or middle-drag pans, double-click fits.
+
+**Manual correction**: when a boundary is wrong or detection failed, press
+*Manual Correction*, drag P1/P2/P3 (or click them in order if none were found)
+and watch A and B update. Points are projected onto the component axis.
+*Accept* stores the corrected measurement over the original record (flagged as
+manual); *Reject* discards it. The original image is never modified.
+
+**History**: search by date range, filter PASS/FAIL/INVALID, export the listed
+inspections to CSV or Excel (with a summary sheet), open the saved original or
+annotated image (double-click a row).
+
+Headless use, same settings and calibration:
 
 ```bash
-# 1. Generate SYNTHETIC sample images (cable scenes + a calibration plate)
-python -m tools.sample_generator
-
-# 2. Start the application in image test mode
-python main.py --test-mode
+python main.py inspect part1.png part2.png          # print results, exit code 0 = all PASS
+python main.py inspect part1.png --save             # also record in the history
 ```
 
-3. Click **Recalibrate**, then **Load image file…**, and select
-   `storage/samples/calibration/checkerboard_9x6_10mm.png`. Click **Detect plate
-   & compute**, then **Save as new calibration**.
-4. Click **START INSPECTION** (or press F5). Step through the samples with
-   **◀ Prev / Next ▶**. They include OK, NG and missing-reference (ERROR)
-   cases.
+## How the measurement works
 
-Synthetic images are stamped *SYNTHETIC TEST IMAGE*. Results from test mode
-are stored with source `IMAGE_TEST` and must not be used as production
-records.
+All processing is in `core/` and is independent of the GUI.
 
-## Running with a camera
+1. **Preprocessing** (`image_processor.py`): lens-distortion correction, light
+   noise reduction, optional lighting normalisation, CLAHE contrast enhancement,
+   greyscale / LAB / HSV conversions.
+2. **Axis** (`component_detector.py`): a cylinder seen from the side has two
+   silhouette edges symmetric about its axis with opposite gradient signs.
+   Every point is scored as the midpoint of such an edge pair; a line search
+   over the allowed tilt range finds the straight line best supported along its
+   length, refined by a robust fit at full resolution. Parts tilted beyond the
+   limit, or with too little visible silhouette, are rejected.
+3. **Profiles** (`boundary_detector.py`): the image is resampled into a straight
+   strip along the axis. For every position along it: silhouette half-width,
+   edge strength, surface texture (|Laplacian|), lightness and chroma.
+4. **Foam, P2–P3** (`foam_detector.py`): the foam is markedly thicker than the
+   conduit it sits on and usually textured. The conduit's width is taken as the
+   width level that the part returns to *after* the foam; candidates are ranked
+   by conduit on both sides, then by strength.
+5. **Cap, P1** (`cap_detector.py`): from the foam back towards the cap, the
+   visible chain is followed (bridging short stretches with no contrast, e.g. a
+   fixture crossing in front); the cap is the outermost thick section on it.
+   Where the cap's outline fades into the background, the tip is reported as
+   ambiguous instead of guessing.
+6. **Sub-pixel boundaries**: each boundary is located on the end face itself –
+   the peak of the along-axis gradient in the band between the thin and thick
+   radii, measured on the *linear* greyscale image (tone mapping shifts edges).
+7. **Validation** (`image_validator.py`, `measurement_engine.py`): order
+   P1 < P2 < P3, minimum lengths, not touching the ROI edge, hidden fraction,
+   conduit visible after the foam (otherwise the foam end may be obstructed),
+   blur (silhouette edge width in px), exposure, confidence threshold,
+   calibration present and made at the image's resolution.
+8. **Millimetres**: distance between the points × mm/px, or through the plane
+   homography for chessboard calibration.
 
-```bash
-python main.py --camera 0        # this session only
-```
+Every threshold is in *Settings → Detection*. Nothing uses fixed pixel positions.
 
-To make it permanent, open **Camera Settings** and set *Image source* =
-`camera`, the device index, the resolution, the frame rate and a fixed
-exposure. Any USB/GigE camera that OpenCV `VideoCapture` can open will work
-(choose the `dshow`/`msmf` backend on Windows, `v4l2` on Linux).
-Recommendations:
+## Accuracy validation
 
-* Turn autofocus **off** and use a fixed, locked lens.
-* Use diffuse or back lighting with constant intensity.
-* Mount the camera square to the cable plane. Use plate calibration to
-  correct any remaining tilt.
+No accuracy is claimed until it has been measured on real parts.
 
-The camera runs on its own thread. If it is unplugged, the status turns
-**DISCONNECTED**, inspection is disabled, and the software reconnects
-automatically when the camera comes back.
+1. Measure a set of parts with a calibrated instrument (caliper, height gauge,
+   measuring microscope). Cover short/long caps and foams, and capture each part
+   several times (remove and replace it between captures) for repeatability.
+2. Write a CSV: `image,part_id,actual_cap_mm,actual_foam_mm`.
+3. Run `python tools/validate_accuracy.py samples.csv --out accuracy.xlsx`.
 
-## Operating the dashboard
+It reports per image `Error_mm = measured − actual` and the absolute error, and
+overall bias, mean and maximum absolute error, error spread and repeatability
+(pooled standard deviation of repeated captures). Rejected (INVALID) images are
+counted, not dropped. Repeat under different lighting and on different days.
 
-| Element | Function |
-|---|---|
-| **Camera / Calibration chips** | Live status (green OK, yellow warning/test mode, red fault) |
-| **Live Camera** tab | Live preview with the taught reference ROIs |
-| **Inspection View** tab | Overlay: detected cable, R1–R3 with confidence, M1 (orange) and M2 (blue) dimension lines |
-| **START INSPECTION** (F5) | Takes a *fresh* frame (never a cached one) and measures it |
-| **Accept (Enter) / Reject (Esc)** | Operator review of the overlay before the result is stored (can be turned off) |
-| **Capture Image** (F8) | Saves the raw frame to `storage/captures/` |
-| **Recalibrate / Camera Settings / Measurement Configuration** | PIN-protected setup dialogs |
-| **Inspection History** | Search, view images, export CSV |
+`python tools/make_samples.py` writes synthetic images with known geometry to
+`images/samples/` (plus a ground-truth CSV and a calibration target) for trying
+the software without real parts.
 
-Status colours: **green** = OK, **red** = NG, **yellow** = processing, warning
-or measurement error, **grey** = not measured.
+### What has been verified so far
 
-When an inspection starts, the result panels switch to *processing*, so an
-earlier result is never shown as a new one. Results that arrive after the
-configuration or calibration changed are discarded.
+* **Synthetic parts** (rendered with known geometry, anti-aliased, blurred, noisy,
+  cluttered background): boundaries within ±0.75 px in all accepted test cases
+  (tilt up to ±4°, black / grey / light caps, cap the same grey as the foam,
+  dim and bright lighting, a fixture across the conduit); over 12 random scenes
+  bias ≤ 0.07 px and spread ≤ 0.26 px per boundary. Blurred, obstructed,
+  over-tilted, empty and low-contrast-cap images are rejected with a reason.
+* **Reference photograph** (`tests/data/reference_annotated.png`, 877 px wide,
+  hand-annotated): P1 and P3 within 3 px of the hand-drawn lines, P2 about 8 px
+  before its line, where the foam's tapered start coincides with a steel plate
+  edge and a yellow tape mark. The photo carries drawn lines exactly at the
+  boundaries and its scale (~0.5 mm/px) is far coarser than an inspection
+  camera's, so it confirms the method works on the real part, not its accuracy.
 
-## Calibration
-
-Production measurements are **blocked** until a valid calibration exists.
-
-* **Calibration plate (recommended).** A checkerboard of certified square size
-  lying *in the cable plane*. A homography corrects perspective, and the RMS
-  error is checked against a limit.
-* **Known reference length.** Click both ends of a certified gauge. This gives
-  a uniform scale only.
-* **Millimetre ruler image (command line).** `tools/ruler_calibration.py`
-  finds the 1 mm ticks in a band across the ruler and saves a two-point
-  calibration from two fitted ticks. Like the known-length method, this gives
-  a uniform scale only. It also reports how far the image deviates from a
-  uniform scale:
-
-  ```bash
-  python -m tools.ruler_calibration storage/samples/master/master_scale.jpg \
-      --band 392 406 --x-range 250 1560 --ticks 10 280 --dry-run
-  ```
-
-Every saved calibration gets a new **version number** and is archived in
-`config/calibration_history/`. Each inspection record stores the calibration
-version it used. A calibration becomes invalid when it is older than the
-configured maximum age, when its error is too large, when its scale is
-implausible, or when the camera resolution changes. **Recalibrate after
-any change to the camera position, lens or focus.**
-
-## Measurement configuration
-
-`config/measurement_config.json` is edited through **Measurement Configuration**:
-
-* **Tolerances:** M1/M2 nominal length, upper (+) and lower (−) tolerance (in mm, both entered as positive values).
-* **Reference Regions:** a ROI for each reference. Teach it by dragging on a
-  live image. Set the detection method (`edge` caliper or `blob` marker), the
-  edge polarity (`rising` = dark→bright, `falling` = bright→dark, read along
-  the cable) and the selection (`strongest`/`first`/`last`).
-* **Image Processing:** blur, threshold mode (Otsu/adaptive/fixed), morphology, Canny, cable polarity, axis mode and the quality thresholds (minimum edge strength, uniqueness, confidence).
-* **Camera, Calibration, Inspection & Security:** camera parameters, calibration limits, operator review, and the configuration PIN.
-
-All inputs are validated, and nothing is saved while any field is invalid.
-Set a configuration PIN under *Inspection & Security* (none is set by default,
-and the dialog warns about it).
-
-## Inspection history & reports
-
-Every stored inspection is written to SQLite (`storage/inspections.db`). The
-record holds the ID, timestamp, M1/M2 values, statuses and deviations, the
-tolerances in force, the overall result, the calibration version, a camera
-configuration snapshot, the image path, the operator decision and any error
-message. The raw image and the overlay are saved under
-`storage/captures/YYYYMMDD/`.
-
-The **Inspection History** window filters by date range, result and decision,
-shows the yield, opens the stored image, and exports to **CSV**
-(`storage/reports/`, Excel-compatible UTF-8). The application log is
-`storage/logs/optilength.log` (rotating).
-
-## Architecture
-
-```
-main.py                      entry point, CLI overrides
-app/                         Tkinter GUI (presentation only)
-  dashboard.py               main window, threading, workflow
-  camera_view.py             scalable image canvas (view / point pick / ROI drag)
-  widgets.py                 status chips, measurement & overall panels
-  configuration.py           PIN-protected configuration dialog
-  calibration_view.py        calibration dialog
-  history_view.py            history, filtering, CSV export
-  styles.py                  industrial ttk theme
-vision/                      computer vision (no GUI code)
-  camera.py                  camera / image-file sources, threaded acquisition
-  image_processor.py         gray, blur, threshold, morphology, Canny, Sobel
-  cable_detector.py          cable segmentation, axis (fitLine / Hough fallback)
-  reference_detector.py      sub-pixel caliper & blob reference detection
-  measurement_engine.py      M1/M2, tolerances, OK/NG/ERROR classification
-  visualization.py           inspection overlays
-calibration/
-  calibrator.py              checkerboard homography, two-point scale
-  calibration_manager.py     persistence, versioning, validity rules
-database/
-  models.py, db_manager.py   SQLite schema and access layer
-  report_exporter.py         CSV export
-core/
-  config_manager.py          JSON config loading, validation, atomic save
-  inspection_service.py      workflow orchestration (frame → result → storage)
-  logging_setup.py, security.py, paths.py
-tools/sample_generator.py    SYNTHETIC test images with exact ground truth
-docs/                        METHODOLOGY.md, VALIDATION.md
-tests/                       pytest suite
-```
-
-The measurement method is described in
-[`docs/METHODOLOGY.md`](docs/METHODOLOGY.md).
-
-## Testing
+## Tests
 
 ```bash
 python -m pytest
 ```
 
-The suite covers pixel→mm conversion (scale and homography), M1 and M2
-calculation, independent tolerance evaluation, overall classification,
-calibration algorithms and validity rules, cable and reference detection
-(including invalid and ambiguous references), camera connection and
-disconnection, database records, CSV generation, configuration validation and
-dashboard behaviour (calibration gate, operator review, stale results).
-Detection tests run on synthetic images with exact ground truth. The GUI
-tests are skipped automatically when no display is available.
+Detection on synthetic parts and the reference photo; mm conversion, verdicts
+and limits; missing / mismatched calibration; manual correction; ruler,
+two-point, chessboard-plane and lens calibration; database filters and the
+PASS guarantee; CSV/Excel export; accuracy statistics; live-trigger logic;
+camera disconnection and reconnection (simulated device).
+
+## Project structure
+
+```
+main.py                     GUI entry point; `main.py inspect` for headless use
+config/settings.json        all settings (created with defaults on first run)
+config/calibration.json     current calibration + history (created when calibrating)
+core/
+  config.py                 typed settings, load/save
+  image_processor.py        loading (unicode-safe), undistortion, enhancement
+  component_detector.py     component axis
+  boundary_detector.py      axial profiles, gap handling, sub-pixel edges
+  foam_detector.py          P2, P3
+  cap_detector.py           P1
+  image_validator.py        blur / exposure checks, boundary validation
+  measurement_engine.py     pipeline, mm conversion, verdict, manual correction
+  annotator.py              drawing A/B lines and markers
+  calibration.py            two-point, ruler, chessboard plane, lens, storage
+  inspection_service.py     background worker: inspect, save images, record
+camera/
+  camera_manager.py         threaded capture, reconnection, camera properties
+  image_capture.py          inspection triggers, image saving
+database/                   SQLite schema and access
+reports/report_generator.py CSV/Excel export, accuracy statistics
+ui/                         CustomTkinter screens
+tools/                      accuracy validation, synthetic samples
+tests/                      pytest suite, synthetic renderer, reference photo
+data/                       inspection database and logs (created at runtime)
+images/                     saved inspection images (created at runtime)
+```
 
 ## Limitations
 
-* Measurements are 2D straight-line distances along the fitted cable axis.
-  The fixture must hold the cable straight and flat.
-* Lens distortion is not modelled, and parallax between the cable surface and
-  the calibration plane is not compensated. See `docs/METHODOLOGY.md`.
-* The default ROIs match the synthetic samples. The reference photograph of
-  the target machine was not available during development, so ROIs,
-  polarities and thresholds **must be taught on the real station**.
-* The configuration PIN is a station-level barrier, not a user management
-  system.
-* Accuracy has not been validated on physical hardware. See
-  `docs/VALIDATION.md`.
-
-## License
-
-MIT, see [LICENSE](LICENSE).
+* One camera, 2-D measurement along the projected axis: the part must lie in
+  the calibrated plane, roughly square to the camera. Height differences between
+  the reference and the part change the scale.
+* The cap is expected to be thicker than the conduit, or at least to have a
+  visible end; a cap of exactly the conduit's width and colour cannot be told
+  apart from the conduit.
+* The foam must be visibly thicker than the conduit. Its texture helps but is
+  not required.
+* Where the cap or foam has no contrast against the background over more than
+  *Max hidden stretch*, the result is INVALID: improve lighting (a uniform
+  background or back light behind the part helps most) or correct manually.
+* Camera exposure, brightness and contrast are set through OpenCV; drivers that
+  ignore these properties must be configured with the vendor's tool.
