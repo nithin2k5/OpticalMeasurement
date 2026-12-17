@@ -145,7 +145,14 @@ def cap_from_match(p: AxialProfiles, s_tip: float, s_tail: float, foam_start: fl
     hw = np.nan_to_num(p.half_width)
     a, b = int(np.ceil(lo_s)), int(np.floor(hi_s))
     sel = ok[a:b]
-    r_cap = float(np.median(hw[a:b][sel])) if sel.any() else max(w_base, 1.0)
+    # The match compares outlines only (caps come in any colour), and a plate
+    # edge beside bare conduit has a cap-like outline. A cap is thicker than
+    # the conduit in every colour: require that of the matched section.
+    min_ratio = 0.5 * (1.0 + cfg.cap_width_ratio)
+    if not sel.any() or float(np.median(hw[a:b][sel])) < min_ratio * w_base:
+        raise DetectionError("Cap not found: the section that best matches the taught cap is no thicker "
+                             "than the conduit. Check that the cap is inside the ROI and visible.")
+    r_cap = float(np.median(hw[a:b][sel]))
     win = max(3, int(round(0.5 * w_base)))  # the match already places the tip within a few px
     start, _ = refine_end_face(p, s_tip, 0.0, r_cap, win)
     body = ok & (hw >= cfg.body_width_ratio * w_base)

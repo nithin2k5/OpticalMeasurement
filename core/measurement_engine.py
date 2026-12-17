@@ -125,7 +125,7 @@ class MeasurementEngine:
         match = None
         ref = CapReference.from_settings(cfg)
         if ref is not None:
-            match = find_cap(prep.gray, roi, ref, cfg)
+            match = find_cap(prep.corrected, roi, ref, cfg)
             res.details.update(cap_match_score=match.score, cap_match_corners=match.corners)
             if match.score < cfg.cap_match_min:
                 raise DetectionError(

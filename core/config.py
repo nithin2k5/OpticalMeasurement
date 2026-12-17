@@ -95,10 +95,12 @@ class DetectionSettings:
     denoise: bool = True
     clahe: bool = True
     normalize_lighting: bool = False
-    # Taught cap appearance (Calibration > Cap): greyscale PNG, base64, cut
-    # tightly from the cap tip; empty = locate the cap from the width profile.
+    # Taught cap (Calibration > Cap): PNG, base64, of the box drawn tightly from
+    # the cap tip plus ``cap_reference_pad`` px of context; empty = locate the
+    # cap from the width profile. Matched by outline, so any cap colour works.
     cap_reference: str = ""
     cap_reference_width: int = 0  # width of the image the reference was cut from
+    cap_reference_pad: int = 0  # context around the taught box in the reference, px
     cap_match_min: float = 0.6  # minimum similarity (0..1) to accept a cap match
     cap_scale_range: float = 0.10  # +- relative size change searched (part height, zoom)
 

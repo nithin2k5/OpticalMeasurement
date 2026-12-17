@@ -3,9 +3,22 @@
 The operator cuts the cap out of one image once, tightly, starting exactly at
 its tip. Each inspection searches the region of interest for the best match
 to that reference, over small rotations (within the allowed tilt) and size
-changes, with normalised correlation, which is insensitive to overall
-brightness and contrast changes. A coarse search on a reduced image is
+changes, with normalised correlation. A coarse search on a reduced image is
 followed by a fine one around the best candidate at full resolution.
+
+Caps come in any colour, and the same part type may be made with differently
+coloured caps, so the match does not compare colours or grey levels: a pink
+cap is lighter than a black conduit, a black one is not, and a white one may
+be lighter than the background where a dark one is darker. It compares the
+cap's outline instead: the strength of colour edges (in L*a*b*, so a cap that
+differs from its surroundings only in hue still has edges), without their
+sign, on a log scale tied to the image's own edge noise so that a strong
+black/grey edge and a weaker pink/grey one count alike. Edges across the
+cable (the tip, collars, the step to the conduit) and edges along it are kept
+apart and the score leans on the former: they come from the cap's shape
+alone, while the long edges include the cylinder's colour-dependent shading
+and highlights. A cap must also be thicker than the conduit
+(``cap_detector.cap_from_match``).
 
 The match gives the cap's tip and tail ends; the boundary detector then
 places P1 precisely on the tip's end face. A match below ``cap_match_min``
@@ -24,10 +37,22 @@ from core.component_detector import DetectionError
 from core.config import DetectionSettings
 
 
+# Context kept around the taught box: the tip's end face lies on the box edge,
+# and an edge on the border of an image cannot be measured.
+CONTEXT_PX = 6
+
+
 @dataclass
 class CapReference:
-    image: np.ndarray  # greyscale uint8, as cut from the teaching image
+    image: np.ndarray  # BGR uint8 (greyscale for caps taught before colour), cut from the teaching image
     taught_width: int  # width of that image in px
+    pad: int = 0  # context around the taught box in ``image``, px each side
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """(width, height) of the taught box, px."""
+        h, w = self.image.shape[:2]
+        return w - 2 * self.pad, h - 2 * self.pad
 
     @classmethod
     def from_settings(cls, cfg: DetectionSettings) -> "CapReference | None":
@@ -35,32 +60,90 @@ class CapReference:
             return None
         try:
             buf = np.frombuffer(base64.b64decode(cfg.cap_reference), np.uint8)
-            img = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+            img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
         except (ValueError, TypeError):
             img = None
-        if img is None or img.size == 0:
+        pad = int(cfg.cap_reference_pad)
+        if img is None or img.size == 0 or img.ndim not in (2, 3) or min(img.shape[:2]) <= 2 * pad + 2:
             raise DetectionError("The taught cap reference is unreadable: teach the cap again "
                                  "(Calibration > Cap).")
-        return cls(img, int(cfg.cap_reference_width))
+        if img.ndim == 3 and img.shape[2] == 4:
+            img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        return cls(img, int(cfg.cap_reference_width), pad)
 
 
-def encode_reference(gray_crop: np.ndarray) -> str:
-    ok, png = cv2.imencode(".png", gray_crop)
+def encode_reference(crop: np.ndarray) -> str:
+    ok, png = cv2.imencode(".png", crop)
     if not ok:
         raise ValueError("Could not encode the cap reference.")
     return base64.b64encode(png.tobytes()).decode("ascii")
 
 
 def cut_reference(image: np.ndarray, rect) -> np.ndarray:
-    """Greyscale crop of ``rect`` (x0, y0, x1, y1, image px)."""
-    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    h, w = gray.shape[:2]
+    """Colour crop of ``rect`` (x0, y0, x1, y1, image px) with ``CONTEXT_PX``
+    around it (edge pixels repeated where the box reaches the image border)."""
+    h, w = image.shape[:2]
     x0, x1 = sorted((int(round(rect[0])), int(round(rect[2]))))
     y0, y1 = sorted((int(round(rect[1])), int(round(rect[3]))))
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
     if x1 - x0 < 8 or y1 - y0 < 4:
         raise ValueError("The cap box is too small: draw it around the whole cap.")
-    return gray[y0:y1, x0:x1].copy()
+    c = CONTEXT_PX
+    a0, b0, a1, b1 = max(0, x0 - c), max(0, y0 - c), min(w, x1 + c), min(h, y1 + c)
+    crop = image[b0:b1, a0:a1]
+    crop = cv2.copyMakeBorder(crop, c - (y0 - b0), c - (b1 - y1), c - (x0 - a0), c - (a1 - x1),
+                              cv2.BORDER_REPLICATE)
+    return crop.copy()
+
+
+# Log scale knee as a fraction of the median edge strength. This and the
+# weights below were tuned on machine photos: pink and green caps taught on
+# one photo and found on another, and one photo with the cap recoloured
+# (pink, black, white, green, yellow), taught in one colour, found in others.
+OUTLINE_NOISE_FACTOR = 0.3
+OUTLINE_BLUR = 1.0  # px
+# A window with less outline variance than this fraction of the template's
+# holds no cap.
+MIN_WINDOW_ENERGY = 0.1
+# Weights of the two outline channels (edges across the cable, edges along
+# it) in the score, a weighted geometric mean; see the module docstring.
+CHANNEL_WEIGHTS = (0.9, 0.1)
+# The coarse search only has to find the cap: the dominant channel suffices
+# and halves the search time.
+COARSE_WEIGHTS = (1.0, 0.0)
+
+
+def _colour_gradients(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """|d/dx| and |d/dy| of the image, combined over the L*a*b* channels."""
+    bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR) if img.ndim == 2 else img
+    lab = cv2.cvtColor(cv2.GaussianBlur(bgr, (0, 0), 1.0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    jx = np.zeros(lab.shape[:2], np.float32)
+    jy = np.zeros_like(jx)
+    for c in range(3):
+        jx += cv2.Sobel(lab[..., c], cv2.CV_32F, 1, 0, ksize=3) ** 2
+        jy += cv2.Sobel(lab[..., c], cv2.CV_32F, 0, 1, ksize=3) ** 2
+    return np.sqrt(jx), np.sqrt(jy)
+
+
+def edge_noise(img: np.ndarray) -> float:
+    """Typical colour-edge strength of an image region (its median)."""
+    gx, gy = _colour_gradients(img)
+    return float(np.median(np.hypot(gx, gy)))
+
+
+def outline_map(img: np.ndarray, noise: float, angle_deg: float = 0.0) -> np.ndarray:
+    """Colour-independent outline of ``img``: 2-channel float32, edges across
+    and along the cable direction ``angle_deg``, unsigned and log-compressed
+    relative to ``noise`` (see the module docstring)."""
+    gx, gy = _colour_gradients(img)
+    a = np.deg2rad(angle_deg)
+    c, s = abs(float(np.cos(a))), abs(float(np.sin(a)))
+    # Change along the cable marks edges across it, and the reverse (the
+    # cable is nearly axis-aligned: the allowed tilt is small).
+    edges_across, edges_along = c * gx + s * gy, s * gx + c * gy
+    k = max(1.0, OUTLINE_NOISE_FACTOR * noise)
+    out = np.dstack([np.log1p(edges_across / k), np.log1p(edges_along / k)])
+    return cv2.GaussianBlur(out, (0, 0), OUTLINE_BLUR)
 
 
 # A plain cylinder correlates almost as well with a slightly shorter copy of
@@ -86,10 +169,33 @@ def _rotate(img: np.ndarray, angle: float, centre) -> tuple[np.ndarray, np.ndarr
     return out, cv2.invertAffineTransform(M)
 
 
-def _best(img: np.ndarray, tmpl: np.ndarray) -> tuple[float, tuple[int, int]]:
-    if tmpl.shape[0] >= img.shape[0] or tmpl.shape[1] >= img.shape[1] or min(tmpl.shape) < 3:
+def _best(img: np.ndarray, tmpl: np.ndarray, weights=None) -> tuple[float, tuple[int, int]]:
+    """Best normalised correlation of ``tmpl`` in ``img``; for outline maps, a
+    geometric mean over the channels with ``weights`` (default
+    ``CHANNEL_WEIGHTS``; a zero weight skips the channel)."""
+    if tmpl.shape[0] >= img.shape[0] or tmpl.shape[1] >= img.shape[1] or min(tmpl.shape[:2]) < 3:
         return -1.0, (0, 0)
-    res = cv2.matchTemplate(img, tmpl, cv2.TM_CCOEFF_NORMED)
+    if img.ndim == 2:
+        res = cv2.matchTemplate(img, tmpl, cv2.TM_CCOEFF_NORMED)
+    else:
+        # Weighted geometric mean over the outline channels.
+        imgs, tmpls = cv2.split(img), cv2.split(tmpl)
+        res = None
+        for ic, tc, weight in zip(imgs, tmpls, weights or CHANNEL_WEIGHTS):
+            if weight == 0.0:
+                continue
+            r = cv2.max(cv2.matchTemplate(ic, tc, cv2.TM_CCOEFF_NORMED), 0.0)
+            if weight != 1.0:
+                cv2.pow(r, weight, r)
+            res = r if res is None else cv2.multiply(res, r)
+        # Correlation is undefined on a featureless window (a flat or blown-out
+        # patch has no outline) and OpenCV then reports ~1 there.
+        th, tw = tmpl.shape[:2]
+        ic = imgs[0]
+        mean = cv2.boxFilter(ic, -1, (tw, th), anchor=(0, 0), borderType=cv2.BORDER_CONSTANT)
+        sq = cv2.boxFilter(cv2.multiply(ic, ic), -1, (tw, th), anchor=(0, 0), borderType=cv2.BORDER_CONSTANT)
+        var = cv2.subtract(sq, cv2.multiply(mean, mean))[: res.shape[0], : res.shape[1]]
+        res[var < MIN_WINDOW_ENERGY * float(tmpls[0].var())] = 0.0
     _, mx, _, loc = cv2.minMaxLoc(res)
     return float(mx), loc
 
@@ -99,15 +205,29 @@ def _resize(t: np.ndarray, f: float) -> np.ndarray:
     return cv2.resize(t, (w, h), interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_LINEAR)
 
 
-def find_cap(gray: np.ndarray, roi_px, ref: CapReference, cfg: DetectionSettings) -> CapMatch:
+def find_cap(image: np.ndarray, roi_px, ref: CapReference, cfg: DetectionSettings) -> CapMatch:
+    """``image``: the (colour) image to search, ``roi_px`` the region searched."""
     x0, y0, x1, y1 = roi_px
-    crop = np.ascontiguousarray(gray[y0:y1, x0:x1])
-    if crop.dtype != np.uint8:
-        crop = np.clip(crop, 0, 255).astype(np.uint8)
+    raw = np.ascontiguousarray(image[y0:y1, x0:x1])
+    if raw.dtype != np.uint8:
+        raw = np.clip(raw, 0, 255).astype(np.uint8)
     # The reference was cut at the teaching resolution; bring it to this one.
-    base = gray.shape[1] / ref.taught_width if ref.taught_width > 0 else 1.0
-    tmpl0 = _resize(ref.image, base) if abs(base - 1) > 1e-3 else ref.image
-    th, tw = tmpl0.shape
+    base = image.shape[1] / ref.taught_width if ref.taught_width > 0 else 1.0
+    rimg = _resize(ref.image, base) if abs(base - 1) > 1e-3 else ref.image
+    if ref.image.ndim == 2:
+        # Taught before caps were matched by outline: greyscale, cut without
+        # context (its tip edge cannot be measured). Match grey levels, as then;
+        # teaching the cap again makes the match independent of its colour.
+        crop = raw if raw.ndim == 2 else cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
+        tmpl0 = rimg
+    else:
+        noise = edge_noise(raw)
+        crop = outline_map(raw, noise, cfg.expected_angle_deg)
+        pad = int(round(ref.pad * base))
+        tmpl0 = outline_map(rimg, noise, cfg.expected_angle_deg)
+        if pad:
+            tmpl0 = np.ascontiguousarray(tmpl0[pad:-pad, pad:-pad])
+    th, tw = tmpl0.shape[:2]
     if th >= crop.shape[0] or tw >= crop.shape[1]:
         raise DetectionError("The region of interest is smaller than the taught cap.")
 
@@ -125,7 +245,7 @@ def find_cap(gray: np.ndarray, roi_px, ref: CapReference, cfg: DetectionSettings
     for a in angles:
         rot, _ = _rotate(small, a, c_small)
         for sc in scales:
-            score, loc = _best(rot, _resize(tmpl0, f * sc))
+            score, loc = _best(rot, _resize(tmpl0, f * sc), COARSE_WEIGHTS)
             if score - SIZE_PENALTY * abs(sc - 1) > best[0]:
                 best = (score - SIZE_PENALTY * abs(sc - 1), a, sc, loc, score)
     _, a, sc, loc, score = best
@@ -154,7 +274,7 @@ def find_cap(gray: np.ndarray, roi_px, ref: CapReference, cfg: DetectionSettings
             t2 = _resize(tmpl0, sc2)
             s2, l2 = _best(rot, t2)
             if s2 - SIZE_PENALTY * abs(sc2 - 1) > best[0]:
-                best = (s2 - SIZE_PENALTY * abs(sc2 - 1), a2, sc2, (l2, t2.shape), inv, s2)
+                best = (s2 - SIZE_PENALTY * abs(sc2 - 1), a2, sc2, (l2, t2.shape[:2]), inv, s2)
     _, a, sc, (l2, (h2, w2)), inv, score = best
 
     # Tip and tail in the rotated window frame, then back to the image.

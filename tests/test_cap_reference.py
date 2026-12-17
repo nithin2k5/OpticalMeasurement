@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from core.calibration import CalibrationData
-from core.cap_reference import CapReference, cut_reference, encode_reference
+from core.cap_reference import CONTEXT_PX, CapReference, cut_reference, encode_reference
 from core.config import AppSettings, DetectionSettings
 from core.image_processor import load_image
 from core.measurement_engine import MeasurementEngine
@@ -20,6 +20,7 @@ def taught_settings(image, rect) -> AppSettings:
     s = AppSettings()
     s.detection.cap_reference = encode_reference(cut_reference(image, rect))
     s.detection.cap_reference_width = image.shape[1]
+    s.detection.cap_reference_pad = CONTEXT_PX
     return s
 
 
@@ -116,3 +117,74 @@ def test_machine_photo_second_cable_and_bare_wire():
     assert res.accepted, res.errors
     for k, x in {"P1": 164.0, "P2": 477.0, "P3": 721.0}.items():
         assert res.points[k][0] == pytest.approx(x, abs=3.0), k
+
+
+# Caps come in any colour: the taught cap is matched by its outline, so a cap
+# taught in one colour is found in another.
+GREEN_BOX = (365, 516, 488, 553)
+PINK_ZOOMED_BOX = (360, 512, 482, 550)
+
+
+@pytest.mark.parametrize("teach, box, target, p1_x", [
+    ("machine_green_cap.jpg", GREEN_BOX, "machine_pink_cap_zoomed.jpg", 360.0),
+    ("machine_pink_cap_zoomed.jpg", PINK_ZOOMED_BOX, "machine_green_cap.jpg", 368.0),
+])
+def test_cap_of_another_colour_machine_photos(teach, box, target, p1_x):
+    s = taught_settings(load_image(DATA / teach), box)
+    res = MeasurementEngine(s, CalibrationData()).inspect(load_image(DATA / target), target)
+    assert res.accepted, res.errors
+    assert res.details["cap_match_score"] > 0.7
+    assert res.points["P1"][0] == pytest.approx(p1_x, abs=3.0)
+
+
+PINK_BOX = (167, 462, 247, 486)
+COLOURS = {"black": (35, 35, 35), "white": (225, 225, 225), "green": (60, 160, 40), "yellow": (30, 200, 230)}
+
+
+def recoloured(img: np.ndarray, colour) -> np.ndarray:
+    """The pink cap of machine_pink_cap.jpg painted ``colour`` (BGR), keeping its shading."""
+    h, s, v = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
+    pink = ((h > 150) | (h < 8)) & (s > 80) & (v > 80)
+    m = np.zeros(img.shape[:2], np.uint8)
+    m[455:495, 150:260] = pink[455:495, 150:260]
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    shade = (grey / grey[m > 0].mean())[..., None] ** 0.7
+    paint = np.clip(np.array(colour, np.float32) * shade, 0, 255)
+    mf = cv2.GaussianBlur(m.astype(np.float32), (3, 3), 0)[..., None]
+    return (img * (1 - mf) + paint * mf).astype(np.uint8)
+
+
+@pytest.mark.parametrize("teach, target", [("pink", "black"), ("pink", "white"), ("pink", "green"),
+                                           ("black", "pink"), ("black", "white"), ("yellow", "pink")])
+def test_cap_of_another_colour_recoloured(teach, target):
+    """A pink cap is lighter than the conduit, a black one is not, a white one
+    is lighter than the background: grey-level matching fails between them."""
+    img = load_image(DATA / "machine_pink_cap.jpg")
+    paint = lambda c: img if c == "pink" else recoloured(img, COLOURS[c])
+    res = MeasurementEngine(taught_settings(paint(teach), PINK_BOX), CalibrationData()).inspect(paint(target), target)
+    assert res.accepted, res.errors
+    assert res.points["P1"][0] == pytest.approx(164.0, abs=3.5)
+
+
+def test_featureless_region_is_not_a_match():
+    """Correlation is undefined on a flat patch (OpenCV reports ~1 there)."""
+    img = load_image(DATA / "machine_pink_cap.jpg")
+    s = taught_settings(img, PINK_BOX)
+    flat = np.full_like(img, 90)
+    res = MeasurementEngine(s, CalibrationData()).inspect(flat, "flat")
+    assert not res.accepted
+    assert res.details.get("cap_match_score", 0.0) < s.detection.cap_match_min
+
+
+def test_cap_taught_before_colour_support_still_works():
+    """A reference saved by earlier versions: greyscale, without context."""
+    img = load_image(DATA / "machine_pink_cap.jpg")
+    x0, y0, x1, y1 = PINK_BOX
+    s = AppSettings()
+    s.detection.cap_reference = encode_reference(cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY))
+    s.detection.cap_reference_width = img.shape[1]
+    res = MeasurementEngine(s, CalibrationData()).inspect(img, "legacy")
+    assert res.accepted, res.errors
+    assert res.details["cap_match_score"] > 0.95
+    assert res.points["P1"][0] == pytest.approx(164.0, abs=3.0)

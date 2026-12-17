@@ -13,7 +13,7 @@ import numpy as np
 from core.calibration import (CalibrationData, CalibrationError, CalibrationStore, Undistorter,
                               calibrate_lens, calibrate_plane_chessboard, detect_ruler_ticks, scale_from_points,
                               with_lens, with_scale)
-from core.cap_reference import CapReference, cut_reference, encode_reference
+from core.cap_reference import CONTEXT_PX, CapReference, cut_reference, encode_reference
 from core.config import AppSettings
 from core.image_processor import ImageLoadError, load_image, to_bgr
 from ui.camera_view import ImageCanvas
@@ -137,7 +137,7 @@ class CalibrationPage(ctk.CTkFrame):
         self._help(t, "Teach the cap once per part type and camera setup: load an inspection image, then drag "
                       "a box tightly around the cap, starting exactly at its tip and ending where the cap ends. "
                       "Each inspection then searches the image for this cap, which works even among fixture "
-                      "blocks. Use an image at the inspection resolution.")
+                      "blocks. The cap is recognised by its shape, so caps of other colours are found too. Use an image at the inspection resolution.")
         ctk.CTkButton(t, text="Draw box around the cap", command=self.draw_cap).pack(fill="x", pady=3)
         self.btn_cap_save = ctk.CTkButton(t, text="Save taught cap", state="disabled", command=self.save_cap,
                                           fg_color=COLORS["pass"])
@@ -156,7 +156,7 @@ class CalibrationPage(ctk.CTkFrame):
             return "Taught cap: unreadable, teach it again."
         if ref is None:
             return "No cap taught: the cap is located from the cable's thickness profile."
-        h, w = ref.image.shape
+        w, h = ref.size
         return f"Taught cap: {w}x{h} px, from a {ref.taught_width} px wide image. Minimum match {d.cap_match_min:.0%}."
 
     def draw_cap(self) -> None:
@@ -175,7 +175,7 @@ class CalibrationPage(ctk.CTkFrame):
                 self.cap_status.configure(text=str(e))
                 self.btn_cap_save.configure(state="disabled")
                 return
-            h, w = self.cap_crop.shape
+            h, w = (n - 2 * CONTEXT_PX for n in self.cap_crop.shape[:2])
             self.cap_status.configure(text=f"Cap box {w}x{h} px. Check that it starts exactly at the tip, "
                                            "then press Save taught cap.")
             self.btn_cap_save.configure(state="normal")
@@ -188,6 +188,7 @@ class CalibrationPage(ctk.CTkFrame):
         new = copy.deepcopy(self.get_settings())
         new.detection.cap_reference = encode_reference(self.cap_crop)
         new.detection.cap_reference_width = int(self.image.shape[1])
+        new.detection.cap_reference_pad = CONTEXT_PX
         self.on_settings_saved(new)
         self.cap_crop = None
         self.btn_cap_save.configure(state="disabled")
@@ -205,6 +206,7 @@ class CalibrationPage(ctk.CTkFrame):
         new = copy.deepcopy(self.get_settings())
         new.detection.cap_reference = ""
         new.detection.cap_reference_width = 0
+        new.detection.cap_reference_pad = 0
         self.on_settings_saved(new)
         self.cap_status.configure(text=self._cap_state_text())
 

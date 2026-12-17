@@ -56,9 +56,13 @@ access in System Settings → Privacy & Security → Camera.
    image, press *Draw box around the cap* and drag a box tightly around the
    cap, starting exactly at its tip; *Save taught cap*. Every inspection then
    searches the image for that cap, which works even when the cap sits among
-   fixture blocks and when the part moves or turns a little. Teach again when
-   the part type, camera position or zoom changes. Without a taught cap the
-   cap is found from the cable's thickness alone, which needs a tight ROI.
+   fixture blocks and when the part moves or turns a little. The cap is
+   recognised by its shape, not its colour, so one taught cap also finds caps
+   of the same design in other colours. Teach again when the part type (cap
+   design), camera position or zoom changes. Caps taught before colour support
+   are still matched by grey level; teach them again to find other colours.
+   Without a taught cap the cap is found from the cable's thickness alone,
+   which needs a tight ROI.
 6. **Orientation** – *Settings → Detection → Cap → foam direction*: 0° when the
    cap is on the left of the foam, 180° when it is on the right.
 7. **Tolerances** – *Settings → Tolerances*: min/max for A and B. Until they are
@@ -125,9 +129,14 @@ All processing is in `core/` and is independent of the GUI.
    by conduit on both sides, then by strength.
 5. **Cap, P1** (`cap_reference.py`, `cap_detector.py`): with a taught cap,
    the image is searched for it (normalised correlation over small rotations
-   and sizes, insensitive to brightness changes); the match anchors the centre
+   and sizes) by its outline: unsigned colour-edge strength in L\*a\*b\*,
+   log-scaled to the image's edge noise, so neither the cap's colour nor
+   brightness changes matter. Edges across the cable (tip, collars) weigh more
+   than the long edges, which carry the cylinder's colour-dependent highlights.
+   The match anchors the centre
    line, the measured foam is the first one after the cap, and P1 is refined on
-   the tip's end face. A weak match is "cap not found" (INVALID). Without a
+   the tip's end face. A weak match, or a matched section no thicker than the
+   conduit, is "cap not found" (INVALID). Without a
    taught cap: from the foam back towards the cap, the
    visible chain is followed (bridging short stretches with no contrast, e.g. a
    fixture crossing in front); the cap is the outermost thick section on it.
@@ -191,6 +200,12 @@ the software without real parts.
   also after shifting the image 70 px, turning it 2.5° and darkening it 20 %
   (within 2 px along the cable). The cap was taught and tested on the same
   photo, so photos of other parts are still needed to confirm it.
+* **Cap colours** (`machine_green_cap.jpg`, `machine_pink_cap_zoomed.jpg`,
+  `machine_pink_cap.jpg`): a green cap taught on one photo finds the pink cap
+  on another (P1 on the tip), and the reverse; on one photo with the cap
+  recoloured, a cap taught in pink, black or yellow is found in black, white,
+  green or pink. Grey-level matching, used before, lost the cap between
+  black and lighter colours or matched the wrong place.
 
 ## Tests
 
