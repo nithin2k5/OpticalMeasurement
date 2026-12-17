@@ -137,11 +137,24 @@ def _analyse(p: AxialProfiles, cfg: DetectionSettings, w_base: float) -> FoamAna
     return FoamAnalysis(score, thr, w_base, t_base, cands)
 
 
-def analyse_foam(p: AxialProfiles, cfg: DetectionSettings) -> FoamAnalysis:
+def first_after(cands: list[FoamCandidate], pos: float, w_base: float) -> FoamCandidate | None:
+    """The first foam that starts after ``pos`` (a located cap's tail)."""
+    after = [c for c in cands if c.start >= pos - 2 * w_base]
+    return min(after, key=lambda c: c.start) if after else None
+
+
+def analyse_foam(p: AxialProfiles, cfg: DetectionSettings, after: float | None = None) -> FoamAnalysis:
+    """``after``: position of a located cap's tail; the conduit width is then
+    the one that makes the first foam after the cap a complete foam (the
+    bare wire between cap and foam can be thinner than the conduit)."""
     fallback = None
     for w_base in width_levels(p):
         a = _analyse(p, cfg, w_base)
-        if a.candidates and a.candidates[0].conduit_after:
+        if not a.candidates:
+            c = None
+        else:
+            c = a.candidates[0] if after is None else first_after(a.candidates, after, w_base)
+        if c is not None and c.conduit_after:
             return a
         if fallback is None or (a.candidates and not fallback.candidates):
             fallback = a

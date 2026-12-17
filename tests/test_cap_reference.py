@@ -105,3 +105,14 @@ def test_machine_photo_moved_rotated_dimmed():
     for k in EXPECTED:  # position along the cable is what the lengths depend on
         err = float(np.dot(np.asarray(res.points[k]) - exp[k], u))
         assert abs(err) <= 2.0, (k, err)
+
+
+def test_machine_photo_second_cable_and_bare_wire():
+    """Full frame with another cable above: the cable line must run through
+    the located cap, and the bare wire between cap and foam (thinner than the
+    conduit) must not be taken for the conduit."""
+    img = load_image(DATA / "machine_pink_cap.jpg")
+    res = MeasurementEngine(taught_settings(img, (167, 462, 247, 486)), CalibrationData()).inspect(img, "pink")
+    assert res.accepted, res.errors
+    for k, x in {"P1": 164.0, "P2": 477.0, "P3": 721.0}.items():
+        assert res.points[k][0] == pytest.approx(x, abs=3.0), k

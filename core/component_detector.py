@@ -118,13 +118,15 @@ def _robust_line(x: np.ndarray, y: np.ndarray, w: np.ndarray, tol: float, iters:
     return float(m), float(b), keep
 
 
-def _best_line(csum: np.ndarray, angles, xc: float) -> tuple[float, float, int]:
+def _best_line(csum: np.ndarray, angles, xc: float, through=None) -> tuple[float, float, int]:
     """Best straight line through a score map for each candidate angle.
 
     ``csum`` is the column-wise cumulative sum of the map (with a leading
     zero column). Columns that share the same integer row shift form
     contiguous blocks, so each block's contribution is a difference of two
-    cumulative columns. Returns (score, angle_deg, row at the centre column).
+    cumulative columns. ``through``: optional (x, y, tol); only lines passing
+    within ``tol`` rows of (x, y) are considered. Returns (score, angle_deg,
+    row at the centre column).
     """
     h = csum.shape[0]
     w = csum.shape[1] - 1
@@ -141,6 +143,10 @@ def _best_line(csum: np.ndarray, angles, xc: float) -> tuple[float, float, int]:
         padded = np.pad(blocks, ((K, K), (0, 0)))
         rows = np.arange(h)[:, None] + k[None, :] + K
         line = padded[rows, np.arange(len(k))[None, :]].sum(axis=1)
+        if through is not None:
+            px, py, tol = through
+            row_at_p = np.arange(h) + math.tan(math.radians(ang)) * (px - xc)
+            line = np.where(np.abs(row_at_p - py) <= tol, line, -1.0)
         i = int(np.argmax(line))
         if line[i] > best[0]:
             best = (float(line[i]), float(ang), i)
@@ -195,9 +201,15 @@ class ComponentDetector:
         # Search wider than the allowed tilt so an over-tilted part is reported as such.
         search = max(2 * cfg.max_tilt_deg, 20.0)
         csum = np.concatenate([np.zeros((h, 1), np.float32), np.cumsum(sat, axis=1, dtype=np.float32)], axis=1)
-        best = _best_line(csum, np.arange(-search, search + 1e-9, 1.0), xc)
+        through = None
+        if anchor is not None:
+            # A located cap: in a busy frame the strongest straight line may be
+            # another cable or a fixture edge, so consider only lines through the cap.
+            mid = (np.asarray(anchor[0], float) + np.asarray(anchor[1], float)) / 2.0 - origin0
+            through = (float(mid @ u0) * f, float(mid @ n0 - t_min) * f, max(2.0, cfg.max_center_offset_px * f))
+        best = _best_line(csum, np.arange(-search, search + 1e-9, 1.0), xc, through)
         fine = np.arange(best[1] - 1.0, best[1] + 1.0 + 1e-9, 0.125)
-        best = max(best, _best_line(csum, fine, xc))
+        best = max(best, _best_line(csum, fine, xc, through))
         if best[0] <= 0:
             raise DetectionError("No component found in the region of interest.")
         _, ang, row0 = best
@@ -227,6 +239,13 @@ class ComponentDetector:
         # --- refinement at full resolution around the coarse axis
         axis, support = self._refine(gray, axis, anchor)
         tilt = (axis.angle_deg - cfg.expected_angle_deg + 180.0) % 360.0 - 180.0
+        if abs(tilt) > cfg.max_tilt_deg and anchor is not None:
+            # The line was made to pass through the located cap: a steep line
+            # means the match is not on the cable (a fixture or another part).
+            raise DetectionError(
+                "Cap not found on the cable: the best match to the taught cap is not on a cable at the "
+                "expected orientation. Check that the cap is visible and that the taught cap is for "
+                "this part type.")
         if abs(tilt) > cfg.max_tilt_deg:
             raise DetectionError(
                 f"Component is tilted {tilt:+.1f} deg from the expected orientation "

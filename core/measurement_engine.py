@@ -21,7 +21,7 @@ from core.cap_detector import cap_from_match, detect_cap
 from core.cap_reference import CapReference, find_cap
 from core.component_detector import Axis, ComponentDetector, DetectionError
 from core.config import AppSettings, ToleranceSettings
-from core.foam_detector import analyse_foam
+from core.foam_detector import analyse_foam, first_after
 from core.image_processor import ImageProcessor, roi_to_pixels, to_bgr
 from core.image_validator import check_image_size, check_quality, validate_boundaries
 
@@ -144,7 +144,10 @@ class MeasurementEngine:
             # Blur or exposure make every boundary unreliable: report that, not
             # whatever detection step would fail next.
             raise DetectionError(" ".join(q.errors))
-        foam = analyse_foam(prof, cfg)
+        s_tip = s_tail = None
+        if match is not None:
+            s_tip, s_tail = axis.project(match.tip)[0], axis.project(match.tail)[0]
+        foam = analyse_foam(prof, cfg, s_tail)
         w_base = foam.conduit_half_width
         res.marker_half_px = float(max(15.0, 4.0 * w_base))
         res.details.update(conduit_half_width_px=w_base, profiles=prof, foam_score=foam.score,
@@ -156,12 +159,10 @@ class MeasurementEngine:
         last_err: DetectionError | None = None
         expected = self._expected_cap_px()
         if match is not None:
-            s_tip, s_tail = axis.project(match.tip)[0], axis.project(match.tail)[0]
             # The measured foam is the first one after the cap.
-            after = [c for c in foam.candidates if c.start >= s_tail - 2 * w_base]
-            if not after:
+            cand = first_after(foam.candidates, s_tail, w_base)
+            if cand is None:
                 raise DetectionError("No foam found after the cap inside the region of interest.")
-            cand = min(after, key=lambda c: c.start)
             cap = cap_from_match(prof, s_tip, s_tail, cand.start, w_base, cfg, expected)
         for c in ([] if match is not None else foam.candidates):
             try:
