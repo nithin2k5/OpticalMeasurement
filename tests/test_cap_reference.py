@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from core.calibration import CalibrationData
-from core.cap_reference import CONTEXT_PX, CapReference, cut_reference, encode_reference
+from core.cap_reference import CONTEXT_PX, CapReference, cut_reference, encode_reference, library_entry
 from core.config import AppSettings, DetectionSettings
 from core.image_processor import load_image
 from core.measurement_engine import MeasurementEngine
@@ -188,3 +188,66 @@ def test_cap_taught_before_colour_support_still_works():
     assert res.accepted, res.errors
     assert res.details["cap_match_score"] > 0.95
     assert res.points["P1"][0] == pytest.approx(164.0, abs=3.0)
+
+
+# Machine photos with several cap designs, coloured bands on the conduit and
+# fixture bars behind it, all with the operator's region of interest.
+MACHINE_ROI = [0.0165, 0.4218, 0.9874, 0.7038]
+TAUGHT = {"machine_black_cap.jpg": (304, 530, 412, 563),
+          "machine_white_cap.jpg": (283, 520, 409, 553),
+          "machine_orange_bands_light_foam.jpg": (349, 574, 466, 606)}
+# P1, P2, P3 x positions (px) read off the photos.
+TRUTH = {"machine_black_cap.jpg": (305, 626, 1366),
+         "machine_white_cap.jpg": (283, 577, 1016),
+         "machine_orange_bands_light_foam.jpg": (349, 589, 1148),
+         "machine_red_bands.jpg": (437, 1055, 1265)}
+
+
+def library_settings(names) -> AppSettings:
+    s = AppSettings()
+    s.detection.roi = list(MACHINE_ROI)
+    s.detection.cap_library = [library_entry(cut_reference(load_image(DATA / n), TAUGHT[n]), 1599) for n in names]
+    return s
+
+
+@pytest.mark.parametrize("name", list(TRUTH))
+def test_several_taught_cap_designs(name):
+    """Each photo is measured with all three designs taught: the right cap
+    is chosen, and the foam is found despite bands and fixture bars."""
+    res = MeasurementEngine(library_settings(TAUGHT), CalibrationData()).inspect(load_image(DATA / name), name)
+    assert res.accepted, res.errors
+    for k, x in zip(("P1", "P2", "P3"), TRUTH[name]):
+        assert res.points[k][0] == pytest.approx(x, abs=6.0), k
+
+
+def test_foam_not_taken_from_conduit_between_cap_and_foam():
+    """Red bands and a white bar on the conduit between cap and foam: with
+    the conduit's width misjudged, the conduit there looked like foam."""
+    name = "machine_red_bands.jpg"
+    res = MeasurementEngine(library_settings(["machine_black_cap.jpg"]), CalibrationData()).inspect(
+        load_image(DATA / name), name)
+    assert res.accepted, res.errors
+    assert res.points["P2"][0] == pytest.approx(1055, abs=6.0)
+    assert res.points["P3"][0] == pytest.approx(1265, abs=6.0)
+
+
+def test_untaught_cap_design_is_not_measured():
+    """A white cap of a design not taught is reported, not measured from
+    another design's best guess."""
+    name = "machine_white_cap.jpg"
+    res = MeasurementEngine(library_settings(["machine_black_cap.jpg", "machine_orange_bands_light_foam.jpg"]),
+                            CalibrationData()).inspect(load_image(DATA / name), name)
+    assert not res.accepted
+
+
+def test_library_and_single_taught_cap_together():
+    """A cap taught by an earlier version (``cap_reference``) is matched
+    along with the library."""
+    img = load_image(DATA / "machine_black_cap.jpg")
+    s = library_settings(["machine_white_cap.jpg"])
+    s.detection.cap_reference = encode_reference(cut_reference(img, TAUGHT["machine_black_cap.jpg"]))
+    s.detection.cap_reference_width, s.detection.cap_reference_pad = img.shape[1], CONTEXT_PX
+    assert len(CapReference.all_from_settings(s.detection)) == 2
+    res = MeasurementEngine(s, CalibrationData()).inspect(img, "black")
+    assert res.accepted, res.errors
+    assert res.points["P1"][0] == pytest.approx(305, abs=6.0)

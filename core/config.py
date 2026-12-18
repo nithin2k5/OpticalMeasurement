@@ -101,6 +101,10 @@ class DetectionSettings:
     cap_reference: str = ""
     cap_reference_width: int = 0  # width of the image the reference was cut from
     cap_reference_pad: int = 0  # context around the taught box in the reference, px
+    # Taught caps, one per cap design (and zoom) in use: dicts with "image"
+    # (PNG, base64, as above), "width" and "pad". Each inspection matches all of
+    # them and keeps the best match that a cap and foam can be measured from.
+    cap_library: list = field(default_factory=list)
     cap_match_min: float = 0.6  # minimum similarity (0..1) to accept a cap match
     cap_scale_range: float = 0.10  # +- relative size change searched (part height, zoom)
 

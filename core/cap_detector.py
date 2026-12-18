@@ -131,6 +131,10 @@ def detect_cap(p: AxialProfiles, foam_start: float, w_base: float, cfg: Detectio
                         (float(chosen[0]), float(chosen[1])) if chosen else None, method, plausible)
 
 
+# Least part of a taught-cap match that must be thicker than the conduit.
+MIN_THICK_FRACTION = 0.2
+
+
 def cap_from_match(p: AxialProfiles, s_tip: float, s_tail: float, foam_start: float, w_base: float,
                    cfg: DetectionSettings, expected_px: tuple[float, float] | None = None) -> CapDetection:
     """P1 from a taught-cap match: refine the tip on its end face."""
@@ -147,12 +151,15 @@ def cap_from_match(p: AxialProfiles, s_tip: float, s_tail: float, foam_start: fl
     sel = ok[a:b]
     # The match compares outlines only (caps come in any colour), and a plate
     # edge beside bare conduit has a cap-like outline. A cap is thicker than
-    # the conduit in every colour: require that of the matched section.
+    # the conduit in every colour: require that of a good part of the matched
+    # section (not all of it: against a bright block, part of a cap's outline
+    # can be lost and measure thinner).
     min_ratio = 0.5 * (1.0 + cfg.cap_width_ratio)
-    if not sel.any() or float(np.median(hw[a:b][sel])) < min_ratio * w_base:
+    thick = hw[a:b][sel] >= min_ratio * w_base
+    if not sel.any() or thick.mean() < MIN_THICK_FRACTION:
         raise DetectionError("Cap not found: the section that best matches the taught cap is no thicker "
                              "than the conduit. Check that the cap is inside the ROI and visible.")
-    r_cap = float(np.median(hw[a:b][sel]))
+    r_cap = float(np.median(hw[a:b][sel][thick]))
     win = max(3, int(round(0.5 * w_base)))  # the match already places the tip within a few px
     start, _ = refine_end_face(p, s_tip, 0.0, r_cap, win)
     body = ok & (hw >= cfg.body_width_ratio * w_base)

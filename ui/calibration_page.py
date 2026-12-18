@@ -13,7 +13,7 @@ import numpy as np
 from core.calibration import (CalibrationData, CalibrationError, CalibrationStore, Undistorter,
                               calibrate_lens, calibrate_plane_chessboard, detect_ruler_ticks, scale_from_points,
                               with_lens, with_scale)
-from core.cap_reference import CONTEXT_PX, CapReference, cut_reference, encode_reference
+from core.cap_reference import CONTEXT_PX, CapReference, cut_reference, library_entry
 from core.config import AppSettings
 from core.image_processor import ImageLoadError, load_image, to_bgr
 from ui.camera_view import ImageCanvas
@@ -134,15 +134,18 @@ class CalibrationPage(ctk.CTkFrame):
         self.btn_lens.pack(fill="x", pady=6)
 
     def _build_cap(self, t) -> None:
-        self._help(t, "Teach the cap once per part type and camera setup: load an inspection image, then drag "
-                      "a box tightly around the cap, starting exactly at its tip and ending where the cap ends. "
-                      "Each inspection then searches the image for this cap, which works even among fixture "
-                      "blocks. The cap is recognised by its shape, so caps of other colours are found too. Use an image at the inspection resolution.")
+        self._help(t, "Teach each cap design once per camera setup: load an inspection image, then drag a box "
+                      "tightly around the cap, starting exactly at its tip and ending where the cap ends, and add "
+                      "it. Each inspection searches the image for all taught caps, which works even among fixture "
+                      "blocks. Caps are recognised by their shape, so one taught cap also finds the same design in "
+                      "other colours; teach every other design (and teach again after a zoom change). Use an image "
+                      "at the inspection resolution.")
         ctk.CTkButton(t, text="Draw box around the cap", command=self.draw_cap).pack(fill="x", pady=3)
-        self.btn_cap_save = ctk.CTkButton(t, text="Save taught cap", state="disabled", command=self.save_cap,
+        self.btn_cap_save = ctk.CTkButton(t, text="Add taught cap", state="disabled", command=self.save_cap,
                                           fg_color=COLORS["pass"])
         self.btn_cap_save.pack(fill="x", pady=3)
-        ctk.CTkButton(t, text="Forget taught cap", command=self.clear_cap).pack(fill="x", pady=3)
+        ctk.CTkButton(t, text="Remove last taught cap", command=self.remove_last_cap).pack(fill="x", pady=3)
+        ctk.CTkButton(t, text="Forget all taught caps", command=self.clear_cap).pack(fill="x", pady=3)
         self.cap_status = ctk.CTkLabel(t, text="", font=FONT["small"], wraplength=300, justify="left", anchor="w")
         self.cap_status.pack(fill="x", pady=(6, 0))
 
@@ -151,13 +154,15 @@ class CalibrationPage(ctk.CTkFrame):
             return ""
         d = self.get_settings().detection
         try:
-            ref = CapReference.from_settings(d)
+            refs = CapReference.all_from_settings(d)
         except Exception:  # noqa: BLE001 - shown to the operator
-            return "Taught cap: unreadable, teach it again."
-        if ref is None:
+            return "A taught cap is unreadable: forget the taught caps and teach them again."
+        if not refs:
             return "No cap taught: the cap is located from the cable's thickness profile."
-        w, h = ref.size
-        return f"Taught cap: {w}x{h} px, from a {ref.taught_width} px wide image. Minimum match {d.cap_match_min:.0%}."
+        sizes = ", ".join(f"{w}x{h}" for w, h in (r.size for r in refs))
+        n = len(refs)
+        return (f"{n} taught cap{'s' if n > 1 else ''} ({sizes} px). "
+                f"Minimum match {d.cap_match_min:.0%}.")
 
     def draw_cap(self) -> None:
         if self.image is None:
@@ -177,7 +182,7 @@ class CalibrationPage(ctk.CTkFrame):
                 return
             h, w = (n - 2 * CONTEXT_PX for n in self.cap_crop.shape[:2])
             self.cap_status.configure(text=f"Cap box {w}x{h} px. Check that it starts exactly at the tip, "
-                                           "then press Save taught cap.")
+                                           "then press Add taught cap.")
             self.btn_cap_save.configure(state="normal")
         self.canvas.draw_roi(done)
 
@@ -186,20 +191,35 @@ class CalibrationPage(ctk.CTkFrame):
             return
         import copy
         new = copy.deepcopy(self.get_settings())
-        new.detection.cap_reference = encode_reference(self.cap_crop)
-        new.detection.cap_reference_width = int(self.image.shape[1])
-        new.detection.cap_reference_pad = CONTEXT_PX
+        new.detection.cap_library = list(new.detection.cap_library) + [
+            library_entry(self.cap_crop, int(self.image.shape[1]))]
         self.on_settings_saved(new)
         self.cap_crop = None
         self.btn_cap_save.configure(state="disabled")
-        self.cap_status.configure(text="✔ Saved. " + self._cap_state_text())
+        self.cap_status.configure(text="✔ Added. " + self._cap_state_text())
+
+    def remove_last_cap(self) -> None:
+        if self.get_settings is None or self.on_settings_saved is None:
+            return
+        import copy
+        new = copy.deepcopy(self.get_settings())
+        d = new.detection
+        if d.cap_library:
+            d.cap_library = list(d.cap_library)[:-1]
+        elif d.cap_reference:
+            d.cap_reference, d.cap_reference_width, d.cap_reference_pad = "", 0, 0
+        else:
+            return
+        self.on_settings_saved(new)
+        self.cap_status.configure(text="Removed. " + self._cap_state_text())
 
     def clear_cap(self) -> None:
         if self.get_settings is None or self.on_settings_saved is None:
             return
-        if not self.get_settings().detection.cap_reference:
+        d = self.get_settings().detection
+        if not d.cap_reference and not d.cap_library:
             return
-        if not messagebox.askyesno("Cap", "Forget the taught cap? The cap will then be located from the "
+        if not messagebox.askyesno("Cap", "Forget all taught caps? The cap will then be located from the "
                                           "thickness profile only.", parent=self):
             return
         import copy
@@ -207,6 +227,7 @@ class CalibrationPage(ctk.CTkFrame):
         new.detection.cap_reference = ""
         new.detection.cap_reference_width = 0
         new.detection.cap_reference_pad = 0
+        new.detection.cap_library = []
         self.on_settings_saved(new)
         self.cap_status.configure(text=self._cap_state_text())
 

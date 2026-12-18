@@ -52,15 +52,18 @@ access in System Settings → Privacy & Security → Camera.
 4. **Region of interest** – on the *Inspection* screen load an image, press
    **Set ROI** and drag a rectangle around the cap, the foam and some conduit
    *after* the foam (the conduit after the foam is used to confirm the foam's end).
-5. **Teach the cap** (recommended) – *Calibration → Cap*: load an inspection
+5. **Teach the caps** (recommended) – *Calibration → Cap*: load an inspection
    image, press *Draw box around the cap* and drag a box tightly around the
-   cap, starting exactly at its tip; *Save taught cap*. Every inspection then
-   searches the image for that cap, which works even when the cap sits among
-   fixture blocks and when the part moves or turns a little. The cap is
-   recognised by its shape, not its colour, so one taught cap also finds caps
-   of the same design in other colours. Teach again when the part type (cap
-   design), camera position or zoom changes. Caps taught before colour support
-   are still matched by grey level; teach them again to find other colours.
+   cap, starting exactly at its tip; *Add taught cap*. Teach one cap of every
+   cap design in use (each is added to the list); every inspection searches
+   the image for all of them, which works even when the cap sits among
+   fixture blocks and when the part moves or turns a little. Caps are
+   recognised by their shape, not their colour, so one taught cap also finds
+   the same design in other colours. A cap of a design not taught is usually
+   reported as "cap not found"; teach it. Teach again after the camera
+   position or zoom changes (*Forget all taught caps*, or *Remove last taught
+   cap* for a wrong one). Caps taught before colour support are still matched
+   by grey level; teach them again to find other colours.
    Without a taught cap the cap is found from the cable's thickness alone,
    which needs a tight ROI.
 6. **Orientation** – *Settings → Detection → Cap → foam direction*: 0° when the
@@ -124,15 +127,28 @@ All processing is in `core/` and is independent of the GUI.
    strip along the axis. For every position along it: silhouette half-width,
    edge strength, surface texture (|Laplacian|), lightness and chroma.
 4. **Foam, P2–P3** (`foam_detector.py`): the foam is markedly thicker than the
-   conduit it sits on and usually textured. The conduit's width is taken as the
-   width level that the part returns to *after* the foam; candidates are ranked
-   by conduit on both sides, then by strength.
+   conduit it sits on and usually textured. The conduit's width is the
+   thinnest width level that a substantial stretch of conduit of that width
+   follows the foam (ten half-widths, or most of the rest of the ROI): a
+   level thinner than the conduit finds "conduit" only in scraps at fixture
+   edges and takes the conduit itself for foam. Candidates are ranked by
+   conduit on both sides, then by strength. A foam end moves inwards past a
+   stretch measuring conduit width near it (a dark gap between fixture blocks
+   looks thick for a few columns) and past a part whose centre-line lightness
+   differs from the foam's by over 25 L\* where the width is not the foam's
+   (black conduit before a white fixture bar, next to a light foam). With a
+   located cap, the foam is the first one after the cap; if cap and foam have
+   merged into one thick stretch, it is cut at the cap's tail.
 5. **Cap, P1** (`cap_reference.py`, `cap_detector.py`): with a taught cap,
    the image is searched for it (normalised correlation over small rotations
    and sizes) by its outline: unsigned colour-edge strength in L\*a\*b\*,
    log-scaled to the image's edge noise, so neither the cap's colour nor
    brightness changes matter. Edges across the cable (tip, collars) weigh more
    than the long edges, which carry the cylinder's colour-dependent highlights.
+   With several taught caps, all are matched (sharing the search work) and
+   tried from the best score down; the first from which a cap thicker than
+   the conduit (over at least a fifth of it) and a foam after it can be
+   measured is used: a taught cap of another design can fit a foam end well.
    The match anchors the centre
    line, the measured foam is the first one after the cap, and P1 is refined on
    the tip's end face. A weak match, or a matched section no thicker than the
@@ -206,6 +222,14 @@ the software without real parts.
   recoloured, a cap taught in pink, black or yellow is found in black, white,
   green or pink. Grey-level matching, used before, lost the cap between
   black and lighter colours or matched the wrong place.
+* **Several cap designs** (`machine_black_cap.jpg`, `machine_white_cap.jpg`,
+  `machine_orange_bands_light_foam.jpg`, `machine_red_bands.jpg`): with the
+  three designs taught, each photo is measured within 6 px of the boundaries
+  read off it, despite red or orange bands on the conduit, white fixture bars
+  behind it and a light foam on a light bar. On eight machine scenes the
+  results were right with every design taught; with a scene's own design left
+  out, three of eight were still right, three were rejected and two were off
+  by 7–8 px, so teach every design.
 
 ## Tests
 

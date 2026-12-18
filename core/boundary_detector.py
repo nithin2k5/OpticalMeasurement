@@ -39,6 +39,10 @@ class AxialProfiles:
     strip_gray: np.ndarray  # enhanced (contrast-normalised) strip, for detection
     strip_linear: np.ndarray  # linear greyscale strip, for sub-pixel localisation
     half_height: int
+    # Lightness (L*, 0..100) of the component's surface on its centre line,
+    # in a band narrower than the conduit: what the part itself looks like
+    # there, whatever the silhouette width says (fixtures behind it disturb it).
+    core_lightness: np.ndarray | None = None
 
     @property
     def length(self) -> int:
@@ -265,6 +269,12 @@ def compute_profiles(gray: np.ndarray, lab: np.ndarray, axis: Axis, cfg: Detecti
     lightness = (L * mask).sum(axis=0) / msum
     chroma_p = (chroma * mask).sum(axis=0) / msum
 
+    # Centre-line band, narrower than the thinnest common width (the conduit).
+    hw_ok = half_width[~np.isnan(half_width)]
+    core_r = max(1.0, 0.4 * float(np.percentile(hw_ok, 20))) if hw_ok.size else 1.0
+    core = np.abs(t[:, 0]) <= core_r
+    core_l = lab_strip[core][..., 0].mean(axis=0) * (100.0 / 255.0)
+
     win = max(3, int(round(typical)) | 1)
     return AxialProfiles(
         half_width=half_width,
@@ -279,4 +289,5 @@ def compute_profiles(gray: np.ndarray, lab: np.ndarray, axis: Axis, cfg: Detecti
         strip_gray=strip,
         strip_linear=lin_strip,
         half_height=half,
+        core_lightness=core_l,
     )

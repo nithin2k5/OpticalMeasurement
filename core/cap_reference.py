@@ -55,21 +55,38 @@ class CapReference:
         return w - 2 * self.pad, h - 2 * self.pad
 
     @classmethod
-    def from_settings(cls, cfg: DetectionSettings) -> "CapReference | None":
-        if not cfg.cap_reference:
-            return None
+    def decode(cls, png_b64: str, taught_width: int, pad: int) -> "CapReference":
         try:
-            buf = np.frombuffer(base64.b64decode(cfg.cap_reference), np.uint8)
+            buf = np.frombuffer(base64.b64decode(png_b64), np.uint8)
             img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
         except (ValueError, TypeError):
             img = None
-        pad = int(cfg.cap_reference_pad)
+        pad = int(pad)
         if img is None or img.size == 0 or img.ndim not in (2, 3) or min(img.shape[:2]) <= 2 * pad + 2:
-            raise DetectionError("The taught cap reference is unreadable: teach the cap again "
+            raise DetectionError("A taught cap is unreadable: teach the cap again "
                                  "(Calibration > Cap).")
         if img.ndim == 3 and img.shape[2] == 4:
             img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-        return cls(img, int(cfg.cap_reference_width), pad)
+        return cls(img, int(taught_width), pad)
+
+    @classmethod
+    def from_settings(cls, cfg: DetectionSettings) -> "CapReference | None":
+        """The single cap taught by earlier versions (``cap_reference``)."""
+        if not cfg.cap_reference:
+            return None
+        return cls.decode(cfg.cap_reference, cfg.cap_reference_width, cfg.cap_reference_pad)
+
+    @classmethod
+    def all_from_settings(cls, cfg: DetectionSettings) -> "list[CapReference]":
+        """Every taught cap: one per cap design (and zoom) in use."""
+        refs = [cls.decode(e.get("image", ""), e.get("width", 0), e.get("pad", 0)) for e in cfg.cap_library]
+        old = cls.from_settings(cfg)
+        return refs + ([old] if old is not None else [])
+
+
+def library_entry(crop: np.ndarray, image_width: int) -> dict:
+    """Settings entry (``cap_library``) for a crop from ``cut_reference``."""
+    return {"image": encode_reference(crop), "width": int(image_width), "pad": CONTEXT_PX}
 
 
 def encode_reference(crop: np.ndarray) -> str:
@@ -109,8 +126,9 @@ MIN_WINDOW_ENERGY = 0.1
 # it) in the score, a weighted geometric mean; see the module docstring.
 CHANNEL_WEIGHTS = (0.9, 0.1)
 # The coarse search only has to find the cap: the dominant channel suffices
-# and halves the search time.
+# and halves the search time; its template is reduced to this height.
 COARSE_WEIGHTS = (1.0, 0.0)
+COARSE_TEMPLATE_PX = 8.0
 
 
 def _colour_gradients(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -169,6 +187,19 @@ def _rotate(img: np.ndarray, angle: float, centre) -> tuple[np.ndarray, np.ndarr
     return out, cv2.invertAffineTransform(M)
 
 
+class _Split(np.ndarray):
+    """A multi-channel image that carries its channels already split."""
+    channels: list
+
+
+def _split(img: np.ndarray) -> np.ndarray:
+    if img.ndim == 2:
+        return img
+    out = img.view(_Split)
+    out.channels = cv2.split(img)
+    return out
+
+
 def _best(img: np.ndarray, tmpl: np.ndarray, weights=None) -> tuple[float, tuple[int, int]]:
     """Best normalised correlation of ``tmpl`` in ``img``; for outline maps, a
     geometric mean over the channels with ``weights`` (default
@@ -179,7 +210,8 @@ def _best(img: np.ndarray, tmpl: np.ndarray, weights=None) -> tuple[float, tuple
         res = cv2.matchTemplate(img, tmpl, cv2.TM_CCOEFF_NORMED)
     else:
         # Weighted geometric mean over the outline channels.
-        imgs, tmpls = cv2.split(img), cv2.split(tmpl)
+        imgs = img.channels if isinstance(img, _Split) else cv2.split(img)
+        tmpls = cv2.split(tmpl)
         res = None
         for ic, tc, weight in zip(imgs, tmpls, weights or CHANNEL_WEIGHTS):
             if weight == 0.0:
@@ -205,89 +237,132 @@ def _resize(t: np.ndarray, f: float) -> np.ndarray:
     return cv2.resize(t, (w, h), interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_LINEAR)
 
 
+class CapSearch:
+    """Search of one image region for taught caps. The region's outline map
+    and its rotated, reduced copies are shared by all the caps searched."""
+
+    def __init__(self, image: np.ndarray, roi_px, cfg: DetectionSettings):
+        x0, y0, x1, y1 = roi_px
+        raw = np.ascontiguousarray(image[y0:y1, x0:x1])
+        if raw.dtype != np.uint8:
+            raw = np.clip(raw, 0, 255).astype(np.uint8)
+        self.raw, self.roi, self.cfg, self.image_width = raw, roi_px, cfg, image.shape[1]
+        self._noise: float | None = None
+        self._maps: dict = {}
+        self._small: dict = {}
+
+    @property
+    def noise(self) -> float:
+        if self._noise is None:
+            self._noise = edge_noise(self.raw)
+        return self._noise
+
+    def _map(self, kind: str) -> np.ndarray:
+        if kind not in self._maps:
+            if kind == "grey":
+                raw = self.raw
+                self._maps[kind] = raw if raw.ndim == 2 else cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
+            else:
+                self._maps[kind] = outline_map(self.raw, self.noise, self.cfg.expected_angle_deg)
+        return self._maps[kind]
+
+    def _rotated_small(self, kind: str, f: float, angle: float):
+        key = (kind, round(f, 4), round(float(angle), 3))
+        if key not in self._small:
+            crop = self._map(kind)
+            small = cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else crop
+            c_small = np.array([crop.shape[1] / 2.0, crop.shape[0] / 2.0]) * f
+            rot, inv = _rotate(small, angle, c_small)
+            self._small[key] = (_split(rot), inv)
+        return self._small[key]
+
+    def find(self, ref: CapReference) -> CapMatch:
+        cfg = self.cfg
+        x0, y0 = self.roi[0], self.roi[1]
+        # The reference was cut at the teaching resolution; bring it to this one.
+        base = self.image_width / ref.taught_width if ref.taught_width > 0 else 1.0
+        rimg = _resize(ref.image, base) if abs(base - 1) > 1e-3 else ref.image
+        if ref.image.ndim == 2:
+            # Taught before caps were matched by outline: greyscale, cut without
+            # context (its tip edge cannot be measured). Match grey levels, as
+            # then; teaching the cap again makes the match independent of colour.
+            kind = "grey"
+            tmpl0 = rimg
+        else:
+            kind = "outline"
+            pad = int(round(ref.pad * base))
+            tmpl0 = outline_map(rimg, self.noise, cfg.expected_angle_deg)
+            if pad:
+                tmpl0 = np.ascontiguousarray(tmpl0[pad:-pad, pad:-pad])
+        crop = self._map(kind)
+        th, tw = tmpl0.shape[:2]
+        if th >= crop.shape[0] or tw >= crop.shape[1]:
+            raise DetectionError("The region of interest is smaller than the taught cap.")
+
+        rng = float(np.clip(cfg.cap_scale_range, 0.0, 0.5))
+        tilt = float(cfg.max_tilt_deg)
+
+        # --- coarse: reduced image, 2 deg / ~10 % steps (the fine search
+        # refines the size in 2.5 % steps within +-5 %)
+        f = float(np.clip(COARSE_TEMPLATE_PX / min(th, tw), 0.15, 1.0))
+        n_sc = max(1, int(round(2 * rng / 0.1)) + 1)
+        scales = np.linspace(1 - rng, 1 + rng, n_sc) if rng > 0 else np.array([1.0])
+        angles = np.arange(-tilt, tilt + 1e-9, 2.0)
+        best = (-9.0, 0.0, 1.0, (0, 0), -2.0, None)
+        for a in angles:
+            rot, inv = self._rotated_small(kind, f, a)
+            for sc in scales:
+                score, loc = _best(rot, _resize(tmpl0, f * sc), COARSE_WEIGHTS)
+                if score - SIZE_PENALTY * abs(sc - 1) > best[0]:
+                    best = (score - SIZE_PENALTY * abs(sc - 1), a, sc, loc, score, inv)
+        _, a, sc, loc, score, inv = best
+        if score < 0:
+            raise DetectionError("Cap not found in the region of interest.")
+        # matched centre back in (unrotated) full-resolution crop coordinates
+        t_s = _resize(tmpl0, f * sc)
+        cs = inv @ np.array([loc[0] + t_s.shape[1] / 2.0, loc[1] + t_s.shape[0] / 2.0, 1.0])
+        cen = cs / f
+
+        # --- fine: full resolution, local window, 0.5 deg / 2.5 % steps
+        half = int(max(th, tw) * (1 + rng) * 0.75) + 8
+        wx0, wy0 = int(max(0, cen[0] - half - tw)), int(max(0, cen[1] - half - th))
+        wx1, wy1 = int(min(crop.shape[1], cen[0] + half + tw)), int(min(crop.shape[0], cen[1] + half + th))
+        win = crop[wy0:wy1, wx0:wx1]
+        wc = np.array([cen[0] - wx0, cen[1] - wy0])
+        # Angle at the coarse size, then size at that angle (the two hardly
+        # interact over these small steps), on the dominant channel; the
+        # reported score uses all channels, at the result.
+        def fine(a2, sc2):
+            rot, inv = _rotate(win, a2, wc)
+            t2 = _resize(tmpl0, sc2)
+            s2, l2 = _best(rot, t2, COARSE_WEIGHTS)
+            return s2 - SIZE_PENALTY * abs(sc2 - 1), (a2, sc2, l2, t2, rot, inv)
+
+        best_a = max((fine(a2, sc) for a2 in np.arange(a - 1.5, a + 1.5 + 1e-9, 0.5) if abs(a2) <= tilt + 1.0),
+                     key=lambda r: r[0])
+        a = best_a[1][0]
+        best_s = max((fine(a, sc2) for sc2 in np.arange(sc - 0.05, sc + 0.05 + 1e-9, 0.025) if sc2 > 0),
+                     key=lambda r: r[0])
+        a, sc, _, t2, rot, inv = best_s[1]
+        score, l2 = _best(rot, t2)
+        h2, w2 = t2.shape[:2]
+
+        # Tip and tail in the rotated window frame, then back to the image.
+        ang = math.radians(cfg.expected_angle_deg)
+        u = np.array([math.cos(ang), math.sin(ang)])
+        mid = np.array([l2[0] + w2 / 2.0, l2[1] + h2 / 2.0])
+        L = abs(w2 * u[0]) + abs(h2 * u[1])
+        off = np.array([x0 + wx0, y0 + wy0], float)
+
+        def back(pt):
+            return inv @ np.array([pt[0], pt[1], 1.0]) + off
+
+        tip, tail = back(mid - 0.5 * L * u), back(mid + 0.5 * L * u)
+        corners = np.array([back(p) for p in ((l2[0], l2[1]), (l2[0] + w2, l2[1]),
+                                              (l2[0] + w2, l2[1] + h2), (l2[0], l2[1] + h2))])
+        return CapMatch(float(max(score, 0.0)), tip, tail, float(a), float(sc), corners)
+
+
 def find_cap(image: np.ndarray, roi_px, ref: CapReference, cfg: DetectionSettings) -> CapMatch:
     """``image``: the (colour) image to search, ``roi_px`` the region searched."""
-    x0, y0, x1, y1 = roi_px
-    raw = np.ascontiguousarray(image[y0:y1, x0:x1])
-    if raw.dtype != np.uint8:
-        raw = np.clip(raw, 0, 255).astype(np.uint8)
-    # The reference was cut at the teaching resolution; bring it to this one.
-    base = image.shape[1] / ref.taught_width if ref.taught_width > 0 else 1.0
-    rimg = _resize(ref.image, base) if abs(base - 1) > 1e-3 else ref.image
-    if ref.image.ndim == 2:
-        # Taught before caps were matched by outline: greyscale, cut without
-        # context (its tip edge cannot be measured). Match grey levels, as then;
-        # teaching the cap again makes the match independent of its colour.
-        crop = raw if raw.ndim == 2 else cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
-        tmpl0 = rimg
-    else:
-        noise = edge_noise(raw)
-        crop = outline_map(raw, noise, cfg.expected_angle_deg)
-        pad = int(round(ref.pad * base))
-        tmpl0 = outline_map(rimg, noise, cfg.expected_angle_deg)
-        if pad:
-            tmpl0 = np.ascontiguousarray(tmpl0[pad:-pad, pad:-pad])
-    th, tw = tmpl0.shape[:2]
-    if th >= crop.shape[0] or tw >= crop.shape[1]:
-        raise DetectionError("The region of interest is smaller than the taught cap.")
-
-    rng = float(np.clip(cfg.cap_scale_range, 0.0, 0.5))
-    tilt = float(cfg.max_tilt_deg)
-    centre = np.array([crop.shape[1] / 2.0, crop.shape[0] / 2.0])
-
-    # --- coarse: reduced image, 2 deg / ~5 % steps
-    f = float(np.clip(12.0 / min(th, tw), 0.2, 1.0))
-    small = cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else crop
-    c_small = centre * f
-    scales = np.arange(1 - rng, 1 + rng + 1e-9, 0.05) if rng > 0 else np.array([1.0])
-    angles = np.arange(-tilt, tilt + 1e-9, 2.0)
-    best = (-9.0, 0.0, 1.0, (0, 0), -2.0)
-    for a in angles:
-        rot, _ = _rotate(small, a, c_small)
-        for sc in scales:
-            score, loc = _best(rot, _resize(tmpl0, f * sc), COARSE_WEIGHTS)
-            if score - SIZE_PENALTY * abs(sc - 1) > best[0]:
-                best = (score - SIZE_PENALTY * abs(sc - 1), a, sc, loc, score)
-    _, a, sc, loc, score = best
-    if score < 0:
-        raise DetectionError("Cap not found in the region of interest.")
-    # matched centre back in (unrotated) full-resolution crop coordinates
-    t_s = _resize(tmpl0, f * sc)
-    _, inv = _rotate(small, a, c_small)
-    cs = inv @ np.array([loc[0] + t_s.shape[1] / 2.0, loc[1] + t_s.shape[0] / 2.0, 1.0])
-    cen = cs / f
-
-    # --- fine: full resolution, local window, 0.5 deg / 2.5 % steps
-    half = int(max(th, tw) * (1 + rng) * 0.75) + 8
-    wx0, wy0 = int(max(0, cen[0] - half - tw)), int(max(0, cen[1] - half - th))
-    wx1, wy1 = int(min(crop.shape[1], cen[0] + half + tw)), int(min(crop.shape[0], cen[1] + half + th))
-    win = crop[wy0:wy1, wx0:wx1]
-    wc = np.array([cen[0] - wx0, cen[1] - wy0])
-    best = (-9.0, a, sc, None, None, -2.0)
-    for a2 in np.arange(a - 1.5, a + 1.5 + 1e-9, 0.5):
-        if abs(a2) > tilt + 1.0:
-            continue
-        rot, inv = _rotate(win, a2, wc)
-        for sc2 in np.arange(sc - 0.05, sc + 0.05 + 1e-9, 0.025):
-            if sc2 <= 0:
-                continue
-            t2 = _resize(tmpl0, sc2)
-            s2, l2 = _best(rot, t2)
-            if s2 - SIZE_PENALTY * abs(sc2 - 1) > best[0]:
-                best = (s2 - SIZE_PENALTY * abs(sc2 - 1), a2, sc2, (l2, t2.shape[:2]), inv, s2)
-    _, a, sc, (l2, (h2, w2)), inv, score = best
-
-    # Tip and tail in the rotated window frame, then back to the image.
-    ang = math.radians(cfg.expected_angle_deg)
-    u = np.array([math.cos(ang), math.sin(ang)])
-    mid = np.array([l2[0] + w2 / 2.0, l2[1] + h2 / 2.0])
-    L = abs(w2 * u[0]) + abs(h2 * u[1])
-    off = np.array([x0 + wx0, y0 + wy0], float)
-
-    def back(pt):
-        return inv @ np.array([pt[0], pt[1], 1.0]) + off
-
-    tip, tail = back(mid - 0.5 * L * u), back(mid + 0.5 * L * u)
-    corners = np.array([back(p) for p in ((l2[0], l2[1]), (l2[0] + w2, l2[1]),
-                                          (l2[0] + w2, l2[1] + h2), (l2[0], l2[1] + h2))])
-    return CapMatch(float(max(score, 0.0)), tip, tail, float(a), float(sc), corners)
+    return CapSearch(image, roi_px, cfg).find(ref)

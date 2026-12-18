@@ -18,7 +18,7 @@ import numpy as np
 from core.boundary_detector import compute_profiles
 from core.calibration import CalibrationData, CalibrationError
 from core.cap_detector import cap_from_match, detect_cap
-from core.cap_reference import CapReference, find_cap
+from core.cap_reference import CapReference, CapSearch
 from core.component_detector import Axis, ComponentDetector, DetectionError
 from core.config import AppSettings, ToleranceSettings
 from core.foam_detector import analyse_foam, first_after
@@ -122,16 +122,45 @@ class MeasurementEngine:
 
     def _detect(self, prep, roi, res: InspectionResult) -> None:
         cfg = self.cfg
-        match = None
-        ref = CapReference.from_settings(cfg)
-        if ref is not None:
-            match = find_cap(prep.corrected, roi, ref, cfg)
-            res.details.update(cap_match_score=match.score, cap_match_corners=match.corners)
-            if match.score < cfg.cap_match_min:
-                raise DetectionError(
-                    f"Cap not found: the best match to the taught cap is {match.score:.0%} "
-                    f"(minimum {cfg.cap_match_min:.0%}). Check that the cap is inside the ROI and visible; "
-                    "teach the cap again if the part type, camera or lighting changed.")
+        refs = CapReference.all_from_settings(cfg)
+        if not refs:
+            self._detect_with(prep, roi, res, None)
+            return
+        search = CapSearch(prep.corrected, roi, cfg)
+        matches, last_err = [], None
+        for ref in refs:
+            try:
+                matches.append(search.find(ref))
+            except DetectionError as e:
+                last_err = e
+        if not matches:
+            raise last_err
+        matches.sort(key=lambda m: m.score, reverse=True)
+        best = matches[0]
+        res.details.update(cap_match_score=best.score, cap_match_corners=best.corners)
+        good = [m for m in matches if m.score >= cfg.cap_match_min]
+        if not good:
+            which = "the taught cap" if len(refs) == 1 else f"any of the {len(refs)} taught caps"
+            raise DetectionError(
+                f"Cap not found: the best match to {which} is {best.score:.0%} "
+                f"(minimum {cfg.cap_match_min:.0%}). Check that the cap is inside the ROI and visible; "
+                "teach this cap (Calibration > Cap) if it is a new cap design or the camera or zoom changed.")
+        # Matches in order of score: the first from which a cap thicker than
+        # the conduit and a foam after it can be measured. A taught cap of
+        # another design (or zoom) can fit a foam end or a fixture well.
+        for m in good:
+            details, warnings = dict(res.details), list(res.warnings)
+            res.details.update(cap_match_score=m.score, cap_match_corners=m.corners)
+            try:
+                self._detect_with(prep, roi, res, m)
+                return
+            except DetectionError as e:
+                last_err = e
+                res.details, res.warnings, res.axis, res.points = details, warnings, None, None
+        raise last_err
+
+    def _detect_with(self, prep, roi, res: InspectionResult, match) -> None:
+        cfg = self.cfg
         ax = self.detector.find_axis(prep.enhanced, roi, None if match is None else (match.tip, match.tail))
         axis = ax.axis
         res.axis = axis
